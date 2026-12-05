@@ -222,6 +222,11 @@ type Store interface {
 	// WriteBatch stores sessions, events, derived bot rows and the cursor in one transaction.
 	WriteBatch(ctx context.Context, b Batch) (WriteResult, error)
 
+	// SessionAddresses returns the address of each stored session among sessionIDs, keyed by the
+	// canonical session ID. A session ID that is not stored is absent from the map. Empty input
+	// returns an empty map without a query.
+	SessionAddresses(ctx context.Context, sessionIDs []string) (map[string]netip.Addr, error)
+
 	// ListBots returns up to f.Limit bots in the order of f.Sort.
 	ListBots(ctx context.Context, f BotFilter) ([]BotRow, error)
 

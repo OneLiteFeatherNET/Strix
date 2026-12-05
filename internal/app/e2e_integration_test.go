@@ -60,13 +60,16 @@ type fixtureLine struct {
 }
 
 // laniusLine renders one Lanius event as the JSON line that the honeypot writes to Loki: a body and
-// a flat attributes object, which is the shape the ingester reads.
+// a flat attributes object, which is the shape the ingester reads. An empty address leaves
+// client.address out, as the disconnect lines of Lanius do.
 func laniusLine(t *testing.T, at time.Time, event, address, sessionID string, attrs map[string]any) fixtureLine {
 	t.Helper()
 	all := map[string]any{
 		ingest.AttrEvent:     event,
-		ingest.AttrAddress:   address,
 		ingest.AttrSessionID: sessionID,
+	}
+	if address != "" {
+		all[ingest.AttrAddress] = address
 	}
 	for k, v := range attrs {
 		all[k] = v
@@ -89,11 +92,14 @@ func fixtureLines(t *testing.T) []fixtureLine {
 	return []fixtureLine{
 		laniusLine(t, at(0), ingest.EventHandshake, bot1, sessionStatus, map[string]any{
 			ingest.AttrIntent:          ingest.IntentStatus,
-			ingest.AttrProtocolVersion: "774",
+			ingest.AttrProtocolVersion: 776,
 			ingest.AttrServerAddress:   "play.example.net",
 		}),
 		laniusLine(t, at(time.Second), ingest.EventDisconnect, bot1, sessionStatus, map[string]any{
 			ingest.AttrDurationMs: 1000,
+		}),
+		laniusLine(t, at(2*time.Second), ingest.EventDisconnect, "", sessionStatus, map[string]any{
+			ingest.AttrDurationMs: 1116,
 		}),
 		laniusLine(t, at(10*time.Minute), ingest.EventHandshake, bot1, sessionLogin, map[string]any{
 			ingest.AttrIntent:   "login",
@@ -273,8 +279,11 @@ type botDetail struct {
 }
 
 type sessionItem struct {
-	SessionID string      `json:"sessionId"`
-	Events    []eventItem `json:"events"`
+	SessionID       string      `json:"sessionId"`
+	EndedAt         *string     `json:"endedAt"`
+	DurationMs      *int        `json:"durationMs"`
+	ProtocolVersion *string     `json:"protocolVersion"`
+	Events          []eventItem `json:"events"`
 }
 
 type eventItem struct {
@@ -321,6 +330,16 @@ func eventsOf(sessions []sessionItem) []eventItem {
 		out = append(out, s.Events...)
 	}
 	return out
+}
+
+// sessionWithID returns the session with the given identifier, or nil.
+func sessionWithID(sessions []sessionItem, id string) *sessionItem {
+	for i := range sessions {
+		if sessions[i].SessionID == id {
+			return &sessions[i]
+		}
+	}
+	return nil
 }
 
 // findEvent returns the first event that match accepts, or nil.
@@ -399,6 +418,22 @@ func TestIngestedEventsAreServedByTheBotEndpoints(t *testing.T) {
 	if got := detail1.RecentSessions[1].SessionID; got != sessionStatus {
 		t.Errorf("recentSessions[1] is %s, want the older session %s", got, sessionStatus)
 	}
+	// The status session ends with a disconnect that carries no client.address; its address comes from
+	// the handshake of the same session. Its protocol version is a JSON number in the handshake.
+	statusSession := sessionWithID(detail1.RecentSessions, sessionStatus)
+	if statusSession == nil {
+		t.Fatalf("GET /v1/bots/%s has no session %s", bot1, sessionStatus)
+	}
+	if statusSession.EndedAt == nil {
+		t.Errorf("session %s endedAt = null, want the time of the disconnect", sessionStatus)
+	}
+	if statusSession.DurationMs == nil || *statusSession.DurationMs != 1116 {
+		t.Errorf("session %s durationMs = %v, want 1116", sessionStatus, statusSession.DurationMs)
+	}
+	if statusSession.ProtocolVersion == nil || *statusSession.ProtocolVersion != "776" {
+		t.Errorf("session %s protocolVersion = %v, want \"776\" from a JSON number", sessionStatus, statusSession.ProtocolVersion)
+	}
+
 	loginEvent := findEvent(eventsOf(detail1.RecentSessions), func(e eventItem) bool {
 		return e.Command != nil && *e.Command == "login"
 	})

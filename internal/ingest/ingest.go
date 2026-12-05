@@ -187,16 +187,34 @@ func (i *Ingester) Cycle(ctx context.Context) (res CycleResult, err error) {
 
 // storePage writes one page as one batch. The new position is the newest line minus the overlap,
 // and it never moves backwards. It returns the new position.
+//
+// A disconnect line carries no client address. It takes the address of its session: the address of
+// the first line of the page that has one, or else the address the store holds for the session. A
+// line whose session has no address either is an orphan. An orphan is dropped and counted as
+// ReasonOrphanSession, so its session keeps no end time. Orphans are not held back for a later
+// page, because holding them would need durable storage. A session row is only built from a line
+// with an address, so no session is written without one.
 func (i *Ingester) storePage(ctx context.Context, entries []loki.Entry, persisted, newest, now time.Time, res *CycleResult) (time.Time, error) {
-	b := newBatchBuilder()
 	skipped := map[string]int{}
+	lines := make([]parsedLine, 0, len(entries))
 	for _, e := range entries {
 		p, reason := parseLine(e)
 		if reason != "" {
 			skipped[reason]++
 			continue
 		}
-		b.add(p)
+		lines = append(lines, p)
+	}
+	addrs, err := i.sessionAddresses(ctx, lines)
+	if err != nil {
+		return persisted, err
+	}
+
+	b := newBatchBuilder()
+	for _, p := range lines {
+		if !b.add(p, addrs) {
+			skipped[ReasonOrphanSession]++
+		}
 	}
 
 	position := newest.Add(-i.opts.Overlap)
@@ -223,6 +241,45 @@ func (i *Ingester) storePage(ctx context.Context, entries []loki.Entry, persiste
 		"skipped", skipped,
 		"cursor_age", now.Sub(position))
 	return position, nil
+}
+
+// sessionAddresses returns the address of each session of the lines. It is the address of the
+// session's first line in the page that carries one. The other sessions are looked up in the store
+// with one call.
+func (i *Ingester) sessionAddresses(ctx context.Context, lines []parsedLine) (map[string]netip.Addr, error) {
+	addrs := make(map[string]netip.Addr)
+	for _, p := range lines {
+		if !p.event.IP.IsValid() {
+			continue
+		}
+		if _, ok := addrs[p.event.SessionID]; !ok {
+			addrs[p.event.SessionID] = p.event.IP
+		}
+	}
+
+	var unknown []string
+	asked := make(map[string]bool)
+	for _, p := range lines {
+		id := p.event.SessionID
+		if _, ok := addrs[id]; ok || asked[id] {
+			continue
+		}
+		asked[id] = true
+		unknown = append(unknown, id)
+	}
+	if len(unknown) == 0 {
+		return addrs, nil
+	}
+	stored, err := i.st.SessionAddresses(ctx, unknown)
+	if err != nil {
+		return nil, fmt.Errorf("read session addresses: %w", err)
+	}
+	for id, ip := range stored {
+		if ip.IsValid() {
+			addrs[id] = ip
+		}
+	}
+	return addrs, nil
 }
 
 // checkBehind logs the behind alert once when the stored position is older than BehindAlert. It
@@ -306,9 +363,18 @@ func newBatchBuilder() *batchBuilder {
 	return &batchBuilder{bySession: map[string]int{}, geo: map[netip.Addr]store.Geo{}}
 }
 
-// add folds one accepted line into the page: its event, its session update and its geo data.
-func (b *batchBuilder) add(p parsedLine) {
+// add folds one accepted line into the page: its event, its session update and its geo data. A
+// line without an address takes the address of its session from addrs. When the session has none,
+// add stores nothing and returns false.
+func (b *batchBuilder) add(p parsedLine, addrs map[string]netip.Addr) bool {
 	ev := p.event
+	if !ev.IP.IsValid() {
+		ip, ok := addrs[ev.SessionID]
+		if !ok {
+			return false
+		}
+		ev.IP = ip
+	}
 	b.events = append(b.events, ev)
 
 	idx, ok := b.bySession[ev.SessionID]
@@ -358,6 +424,7 @@ func (b *batchBuilder) add(p parsedLine) {
 		}
 		b.geo[ev.IP] = g
 	}
+	return true
 }
 
 // build returns the batch of the page with the given position.

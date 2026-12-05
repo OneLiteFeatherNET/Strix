@@ -59,6 +59,9 @@ func RunContract(t *testing.T, newStore func(t *testing.T) store.Store) {
 		{"Activity returns the newest sessions first, limited", checkActivityNewestFirstLimited},
 		{"Activity rows carry the address, country, ASN and AS organisation", checkActivityRowsCarryBotFields},
 		{"UniqueSources counts distinct handshake addresses since the given time", checkUniqueSourcesCountsHandshakes},
+		{"SessionAddresses returns the stored address of a session written in a batch", checkSessionAddressesReturnsStoredIP},
+		{"SessionAddresses omits session IDs that are not stored", checkSessionAddressesOmitsUnknownIDs},
+		{"SessionAddresses of no session IDs is an empty map", checkSessionAddressesOfNoIDsIsEmpty},
 		{"Suppress removes the address events, sessions and bot row", checkSuppressRemovesRows},
 		{"Suppress leaves other bots untouched", checkSuppressLeavesOtherBots},
 		{"a later batch skips the events of a suppressed address", checkLaterBatchSkipsSuppressedEvents},
@@ -1097,4 +1100,49 @@ func checkRetentionScenario(t *testing.T, s store.Store, chunk int) {
 	mustLen(t, "sessions", len(detail.Sessions), 1)
 	wantEqual(t, "kept session id", detail.Sessions[0].SessionID, uuidOf(2))
 	mustLen(t, "kept events", len(detail.Sessions[0].Events), 2)
+}
+
+func checkSessionAddressesReturnsStoredIP(t *testing.T, s store.Store) {
+	ip := netip.MustParseAddr("192.0.2.10")
+	t0 := fixtureNow().Add(-time.Hour)
+	mustWrite(t, s, store.Batch{
+		Sessions: []store.SessionUpdate{newSessionUpdate(uuidOf(1), ip, t0, store.StagePing)},
+		Events:   []store.Event{newEvent(uuidOf(1), ip, t0, ingest.EventHandshake)},
+	})
+
+	got, err := s.SessionAddresses(context.Background(), []string{uuidOf(1)})
+	if err != nil {
+		t.Fatalf("SessionAddresses: %v", err)
+	}
+	mustLen(t, "addresses", len(got), 1)
+	wantEqual(t, "address of the stored session", got[uuidOf(1)], ip)
+}
+
+func checkSessionAddressesOmitsUnknownIDs(t *testing.T, s store.Store) {
+	ip := netip.MustParseAddr("192.0.2.10")
+	t0 := fixtureNow().Add(-time.Hour)
+	mustWrite(t, s, store.Batch{
+		Sessions: []store.SessionUpdate{newSessionUpdate(uuidOf(1), ip, t0, store.StagePing)},
+		Events:   []store.Event{newEvent(uuidOf(1), ip, t0, ingest.EventHandshake)},
+	})
+
+	got, err := s.SessionAddresses(context.Background(), []string{uuidOf(1), uuidOf(2)})
+	if err != nil {
+		t.Fatalf("SessionAddresses: %v", err)
+	}
+	mustLen(t, "addresses", len(got), 1)
+	if _, ok := got[uuidOf(2)]; ok {
+		t.Errorf("address of the unknown session %s is present, want it absent", uuidOf(2))
+	}
+}
+
+func checkSessionAddressesOfNoIDsIsEmpty(t *testing.T, s store.Store) {
+	got, err := s.SessionAddresses(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("SessionAddresses: %v", err)
+	}
+	if got == nil {
+		t.Fatal("SessionAddresses(nil) = nil map, want an empty map")
+	}
+	mustLen(t, "addresses", len(got), 0)
 }

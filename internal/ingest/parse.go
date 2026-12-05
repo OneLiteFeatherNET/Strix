@@ -22,6 +22,7 @@ const (
 	ReasonInvalidSession = "invalid_session"
 	ReasonMalformedLine  = "malformed_line"
 	ReasonSuppressed     = "suppressed"
+	ReasonOrphanSession  = "orphan_session"
 )
 
 // intentLogin is the handshake intent of a login handshake (design decision 2 counts it as
@@ -227,14 +228,20 @@ func isCanonicalUUID(s string) bool {
 	return true
 }
 
-// addressValue parses the client address. A zone makes it invalid; an IPv4-mapped IPv6 address is
-// stored in its IPv4 form.
+// addressValue parses the client address. An absent attribute gives the zero address, which the
+// disconnect lines of Lanius carry; the ingester then takes the address of the session. A present
+// value must be a string that parses. A zone makes it invalid; an IPv4-mapped IPv6 address is stored
+// in its IPv4 form.
 func addressValue(attrs map[string]any) (netip.Addr, bool) {
-	raw, ok := stringValue(attrs, AttrAddress)
+	raw, present := attrs[AttrAddress]
+	if !present {
+		return netip.Addr{}, true
+	}
+	s, ok := raw.(string)
 	if !ok {
 		return netip.Addr{}, false
 	}
-	addr, err := netip.ParseAddr(raw)
+	addr, err := netip.ParseAddr(s)
 	if err != nil || addr.Zone() != "" {
 		return netip.Addr{}, false
 	}

@@ -194,11 +194,79 @@ func TestParseLineSkipsInvalidAddress(t *testing.T) {
 		{name: "empty", address: ""},
 		{name: "zone suffix", address: "fe80::1%eth0"},
 		{name: "not a string", address: 1},
-		{name: "absent", address: nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			wantSkip(t, lanius(parseTime, EventHandshake, map[string]any{AttrAddress: tt.address}), ReasonInvalidAddress)
+		})
+	}
+}
+
+func TestParseLineSkipsAddressThatIsNull(t *testing.T) {
+	line := rawLine(
+		`"lanius.event"`, `"handshake"`,
+		`"client.address"`, `null`,
+		`"lanius.session_id"`, `"`+parseSession+`"`,
+	)
+	wantSkip(t, loki.Entry{Time: parseTime, Line: line}, ReasonInvalidAddress)
+}
+
+func TestParseLineAcceptsLineWithoutAddressAsZeroAddress(t *testing.T) {
+	p := mustParse(t, lanius(parseTime, EventHandshake, map[string]any{AttrAddress: nil}))
+	if p.event.IP.IsValid() {
+		t.Errorf("IP = %v, want the zero address when client.address is absent", p.event.IP)
+	}
+}
+
+func TestParseLineReadsDisconnectWithoutAddress(t *testing.T) {
+	ended := parseTime.Add(4 * time.Second)
+	p := mustParse(t, lanius(ended, EventDisconnect, map[string]any{AttrAddress: nil, AttrDurationMs: 1116}))
+	if p.event.IP.IsValid() {
+		t.Errorf("IP = %v, want the zero address", p.event.IP)
+	}
+	if p.event.SessionID != parseSession {
+		t.Errorf("SessionID = %q, want %q", p.event.SessionID, parseSession)
+	}
+	if p.session.endedAt == nil || !p.session.endedAt.Equal(ended) {
+		t.Errorf("endedAt = %v, want %v", p.session.endedAt, ended)
+	}
+	if p.session.durationMs == nil || *p.session.durationMs != 1116 {
+		t.Errorf("durationMs = %v, want 1116 from a JSON number", p.session.durationMs)
+	}
+}
+
+func TestParseLineReadsDisconnectWithoutAddressDurationAsNumberOrString(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+	}{
+		{name: "JSON number", value: 1116},
+		{name: "numeric string", value: "1116"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := mustParse(t, lanius(parseTime, EventDisconnect, map[string]any{AttrAddress: nil, AttrDurationMs: tt.value}))
+			if p.session.durationMs == nil || *p.session.durationMs != 1116 {
+				t.Errorf("durationMs = %v, want 1116", p.session.durationMs)
+			}
+		})
+	}
+}
+
+func TestParseLineReadsProtocolVersionAsNumberOrString(t *testing.T) {
+	tests := []struct {
+		name  string
+		value any
+	}{
+		{name: "JSON number", value: 776},
+		{name: "string", value: "776"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := mustParse(t, lanius(parseTime, EventHandshake, map[string]any{AttrProtocolVersion: tt.value}))
+			if p.session.protocolVersion == nil || *p.session.protocolVersion != "776" {
+				t.Errorf("protocol version = %v, want \"776\"", p.session.protocolVersion)
+			}
 		})
 	}
 }

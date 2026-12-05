@@ -26,6 +26,32 @@ func (s *Store) Cursor(ctx context.Context) (time.Time, bool, error) {
 	return position.UTC(), true, nil
 }
 
+// SessionAddresses returns the address of each stored session among sessionIDs, in one query. An ID
+// that is not stored is absent from the result. Empty input returns an empty map without a query.
+func (s *Store) SessionAddresses(ctx context.Context, sessionIDs []string) (map[string]netip.Addr, error) {
+	out := make(map[string]netip.Addr, len(sessionIDs))
+	if len(sessionIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.pool.Query(ctx, "SELECT session_id, ip FROM sessions WHERE session_id = ANY($1::uuid[])", sessionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("store: read session addresses: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		var ip netip.Addr
+		if err := rows.Scan(&id, &ip); err != nil {
+			return nil, fmt.Errorf("store: scan session address: %w", err)
+		}
+		out[id] = ip
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read session addresses: %w", err)
+	}
+	return out, nil
+}
+
 // ListBots returns up to f.Limit bots in the order of f.Sort, after the keyset of f.After. Ties of the
 // sort column are broken by address, descending. Suppressed addresses are never returned.
 func (s *Store) ListBots(ctx context.Context, f store.BotFilter) ([]store.BotRow, error) {

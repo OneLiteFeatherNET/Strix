@@ -145,6 +145,21 @@ func (m *Memory) WriteBatch(_ context.Context, b store.Batch) (store.WriteResult
 	return res, nil
 }
 
+// SessionAddresses returns the address of each stored session among sessionIDs. Unknown IDs are
+// absent from the result.
+func (m *Memory) SessionAddresses(_ context.Context, sessionIDs []string) (map[string]netip.Addr, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	out := make(map[string]netip.Addr, len(sessionIDs))
+	for _, id := range sessionIDs {
+		if row, ok := m.sessions[id]; ok {
+			out[id] = row.ip
+		}
+	}
+	return out, nil
+}
+
 // ListBots returns up to f.Limit bots with at least one session, in the order of f.Sort, after the
 // keyset position when one is given.
 func (m *Memory) ListBots(_ context.Context, f store.BotFilter) ([]store.BotRow, error) {

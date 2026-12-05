@@ -396,6 +396,110 @@ func TestCycleSetsEndAndDurationOnlyForASessionWithADisconnect(t *testing.T) {
 	}
 }
 
+func TestCycleStoresEndAndDurationOfASessionWhoseDisconnectHasNoAddress(t *testing.T) {
+	st := storetest.NewMemory()
+	lk := pages([]loki.Entry{
+		line(ago(90*time.Second), ingest.EventHandshake, map[string]any{ingest.AttrIntent: ingest.IntentStatus}),
+		line(ago(60*time.Second), ingest.EventDisconnect, map[string]any{ingest.AttrAddress: nil, ingest.AttrDurationMs: 1116}),
+	})
+	runCycle(t, newIngester(lk, st, ingest.Options{}))
+
+	session := sessionOfAddress(t, st, addrA)
+	if session.EndedAt == nil || !session.EndedAt.Equal(ago(60*time.Second)) {
+		t.Errorf("session EndedAt = %v, want %v", session.EndedAt, ago(60*time.Second))
+	}
+	if session.DurationMs == nil || *session.DurationMs != 1116 {
+		t.Errorf("session DurationMs = %v, want 1116", session.DurationMs)
+	}
+}
+
+func TestCycleStoresADisconnectWithoutAddressWithTheAddressOfItsStoredSession(t *testing.T) {
+	st := storetest.NewMemory()
+	lk := pages(
+		[]loki.Entry{line(ago(90*time.Second), ingest.EventHandshake, nil)},
+		[]loki.Entry{line(ago(60*time.Second), ingest.EventDisconnect, map[string]any{ingest.AttrAddress: nil, ingest.AttrDurationMs: 1116})},
+	)
+	ing := newIngester(lk, st, ingest.Options{})
+	runCycle(t, ing)
+	res := runCycle(t, ing)
+
+	if res.Inserted != 1 {
+		t.Errorf("Inserted = %d, want 1: the disconnect takes the address of the stored session", res.Inserted)
+	}
+	if got := res.Skipped[ingest.ReasonOrphanSession]; got != 0 {
+		t.Errorf("Skipped[orphan_session] = %d, want 0", got)
+	}
+	session := sessionOfAddress(t, st, addrA)
+	if session.EndedAt == nil || !session.EndedAt.Equal(ago(60*time.Second)) {
+		t.Errorf("session EndedAt = %v, want %v", session.EndedAt, ago(60*time.Second))
+	}
+	if session.DurationMs == nil || *session.DurationMs != 1116 {
+		t.Errorf("session DurationMs = %v, want 1116", session.DurationMs)
+	}
+}
+
+func TestCycleSkipsADisconnectOfAnUnknownSessionAsOrphan(t *testing.T) {
+	st := storetest.NewMemory()
+	lk := pages([]loki.Entry{
+		line(ago(60*time.Second), ingest.EventDisconnect, map[string]any{
+			ingest.AttrAddress:    nil,
+			ingest.AttrSessionID:  sessionB,
+			ingest.AttrDurationMs: 1116,
+		}),
+	})
+	res := runCycle(t, newIngester(lk, st, ingest.Options{}))
+
+	if got := res.Skipped[ingest.ReasonOrphanSession]; got != 1 {
+		t.Errorf("Skipped[orphan_session] = %d, want 1", got)
+	}
+	if res.Inserted != 0 {
+		t.Errorf("Inserted = %d, want 0", res.Inserted)
+	}
+	bots, err := st.ListBots(context.Background(), store.BotFilter{Sort: store.SortLastSeen, Limit: 10})
+	if err != nil {
+		t.Fatalf("ListBots: %v", err)
+	}
+	if len(bots) != 0 {
+		t.Errorf("bots = %d, want 0: an orphan disconnect creates no session", len(bots))
+	}
+}
+
+func TestCycleSkipsADisconnectWithoutAddressWhenItsPageSessionIsSuppressed(t *testing.T) {
+	st := storetest.NewMemory()
+	if _, err := st.Suppress(context.Background(), netip.MustParseAddr(addrB), "operator request"); err != nil {
+		t.Fatalf("Suppress: %v", err)
+	}
+	lk := pages([]loki.Entry{
+		line(ago(90*time.Second), ingest.EventHandshake, map[string]any{ingest.AttrAddress: addrB, ingest.AttrSessionID: sessionB}),
+		line(ago(60*time.Second), ingest.EventDisconnect, map[string]any{
+			ingest.AttrAddress:    nil,
+			ingest.AttrSessionID:  sessionB,
+			ingest.AttrDurationMs: 1116,
+		}),
+	})
+	res := runCycle(t, newIngester(lk, st, ingest.Options{}))
+
+	if got := res.Skipped[ingest.ReasonSuppressed]; got != 2 {
+		t.Errorf("Skipped[suppressed] = %d, want 2: the disconnect takes the suppressed address of its page session", got)
+	}
+	if res.Inserted != 0 {
+		t.Errorf("Inserted = %d, want 0", res.Inserted)
+	}
+}
+
+// sessionOfAddress returns the first stored session of the address, newest first.
+func sessionOfAddress(t *testing.T, st store.Store, address string) store.SessionView {
+	t.Helper()
+	detail, ok, err := st.BotDetail(context.Background(), netip.MustParseAddr(address), 10, 10)
+	if err != nil || !ok {
+		t.Fatalf("BotDetail(%s): ok %v, err %v", address, ok, err)
+	}
+	if len(detail.Sessions) == 0 {
+		t.Fatalf("BotDetail(%s) has no sessions", address)
+	}
+	return detail.Sessions[0]
+}
+
 func TestCycleStoresTheGeoDataOfEachAddress(t *testing.T) {
 	st := &recordingStore{Store: storetest.NewMemory()}
 	lk := pages([]loki.Entry{line(ago(100*time.Second), ingest.EventHandshake, map[string]any{
