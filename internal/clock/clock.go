@@ -26,6 +26,7 @@ func (System) After(d time.Duration) <-chan time.Time { return time.After(d) }
 // Fake is a manually advanced clock for tests. It never reads the system time.
 type Fake struct {
 	mu      sync.Mutex
+	cond    *sync.Cond // signalled when an After call starts waiting; uses mu
 	now     time.Time
 	waiters []fakeWaiter
 }
@@ -37,7 +38,9 @@ type fakeWaiter struct {
 
 // NewFake returns a fake clock set to start (converted to UTC).
 func NewFake(start time.Time) *Fake {
-	return &Fake{now: start.UTC()}
+	f := &Fake{now: start.UTC()}
+	f.cond = sync.NewCond(&f.mu)
+	return f
 }
 
 // Now returns the fake time.
@@ -59,6 +62,7 @@ func (f *Fake) After(d time.Duration) <-chan time.Time {
 		return ch
 	}
 	f.waiters = append(f.waiters, fakeWaiter{deadline: deadline, ch: ch})
+	f.cond.Broadcast()
 	return ch
 }
 
@@ -83,4 +87,15 @@ func (f *Fake) Waiters() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.waiters)
+}
+
+// AwaitWaiters blocks until at least n After channels are waiting to fire. A test uses it to wait
+// for a service goroutine to reach its timer, instead of sleeping. It waits on a condition, not on
+// the wall clock.
+func (f *Fake) AwaitWaiters(n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for len(f.waiters) < n {
+		f.cond.Wait()
+	}
 }
