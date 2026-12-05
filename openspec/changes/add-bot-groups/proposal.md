@@ -8,9 +8,11 @@ BLUF: this change adds `GET /v1/groups`, which answers that question in one requ
 
 ## What Changes
 
-- **New endpoint `GET /v1/groups`** with the required parameter `by` (`asn` or `country`), `sort` (`bots`, `sessions` or `last_seen`, default `bots`, always descending, ties broken by key ascending) and `limit` (1 to 100, default 50). Any other value answers 400 with the JSON error body that the other endpoints use.
+- **New endpoint `GET /v1/groups`** with the required parameter `by` (`asn`, `country` or `protocol`), `sort` (`bots`, `sessions` or `last_seen`, default `bots`, always descending, ties broken by key ascending) and `limit` (1 to 100, default 50). Any other value answers 400 with the JSON error body that the other endpoints use.
 - **Response:** `generatedAt`, `by` and `items`. Each item has `key`, `asn`, `asOrg`, `country`, `bots`, `sessions`, `firstSeen`, `lastSeen` and `maxStage`. Bots without an ASN or without a country are counted in the group with the key `unknown`.
-- **Filter on the bot list:** `GET /v1/bots` accepts `asn=<positive integer>`, combinable with `stage`, `country`, `q`, `sort` and `cursor`. An invalid value answers 400. This is the drill-down from a group to its bots.
+- **Filters on the bot list:** `GET /v1/bots` accepts `asn=<positive integer>`, which drills down from a group to its bots, and four Shodan-style filters over the sessions of a bot: `protocol` (protocol version), `brand` (client brand), `username` (username sent, case-insensitive) and `server` (server address typed, case-insensitive). All combine with `stage`, `country`, `q`, `sort` and `cursor`. Invalid or repeated values answer 400.
+- **Version facet:** `by=protocol` groups the sessions by protocol version. A bot counts in every version it used.
+- **Group item:** each item gains `protocolVersion`, `null` except for `by=protocol`.
 - **Caching and headers** as for the other list endpoints: an in-process cache of 60 seconds per distinct query, concurrent requests for the same query share one computation, stale results are served when a refresh fails and 503 is answered when nothing is known, `Cache-Control: public, max-age=60` on success, CORS only from the configured allowlist.
 - **No schema change by default.** The group query reads the existing `bots` and `suppressed_ips` tables. An index is added only when the query plans shown in `design.md` miss the response time target (see the design for the candidate indexes).
 

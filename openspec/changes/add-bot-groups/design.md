@@ -30,13 +30,32 @@ Option 2. `GET /v1/groups` runs one parameterized query per distinct request. Th
 
 The bot list gains `asn=<positive int>`, a parameterized condition `b.asn = $n`, validated with the same rules as the other filters (an empty, zero, negative, non-numeric or repeated value answers 400).
 
+### Shodan-style bot filters
+
+Four filters on `GET /v1/bots` select bots by what they sent in their sessions. Each is a parameterized `EXISTS` over `sessions` for the bot's `ip`, one `EXISTS` per filter:
+
+| Parameter | Validation | Matches a bot that has at least one session with |
+|---|---|---|
+| `protocol` | decimal integer -1 to 100000 | `protocol_version` equal to the canonical decimal form of the value |
+| `brand` | 1 to 32 characters from `a-z 0-9 . _ -` | `lower(brand)` equal to the value |
+| `username` | 1 to 16 characters from `A-Z a-z 0-9 _` | `lower(username)` equal to `lower($n)` (exact, case-insensitive) |
+| `server` | 1 to 255 characters, no control characters or spaces | `lower(server_address)` equal to `lower($n)` |
+
+Decisions:
+
+- **Session scope.** Each of the four filters is evaluated over the bot's sessions independently. `protocol=763&username=admin` matches a bot that had protocol 763 in one session and the username `admin` in another. The alternative, one session must satisfy all of them, is stricter and better for "same connection" drill-downs. It was not chosen because the maintainer asked for Shodan-style per-host filters; the open question below records it.
+- **Protocol storage.** `sessions.protocol_version` is `text`. The API compares with the canonical decimal form. Values that are not canonical decimal in storage would never match, so task 1.9 checks that ingestion writes decimal strings for the Lanius protocol field.
+- **Brand case.** The brand pattern admits only lower-case letters, so `brand=Vanilla` answers 400 instead of being folded. The website lower-cases before it calls.
+- **Username source.** Sessions hold the username of each connection; the derived `bots.usernames` keeps only the 20 most recent distinct names and is not used, so that a name older than that still matches.
+- **Indexes.** No index is added for the four filters. `lower(...)` expressions cannot use a plain index, and the planner scans `sessions` by `ip` for each candidate bot. The plan check (task 5.1) covers them; if they miss the target, the fallback adds `sessions_protocol_idx (protocol_version)` and, if needed, expression indexes on `lower(brand)`, `lower(username)` and `lower(server_address)`.
+
 ### Response contract of `GET /v1/groups`
 
 Query parameters:
 
 | Parameter | Values | Default | Other values |
 |---|---|---|---|
-| `by` | `asn`, `country` | none, required | 400 |
+| `by` | `asn`, `country`, `protocol` | none, required | 400 |
 | `sort` | `bots`, `sessions`, `last_seen` | `bots` | 400 |
 | `limit` | integer 1 to 100 | `50` | 400 |
 
@@ -47,11 +66,11 @@ All sorts are descending. Ties on the sort value are broken by `key` ascending. 
   "generatedAt": "2026-12-06T10:00:00Z",
   "by": "asn",
   "items": [
-    { "key": "64500", "asn": 64500, "asOrg": "Example Hosting", "country": null,
+    { "key": "64500", "asn": 64500, "asOrg": "Example Hosting", "country": null, "protocolVersion": null,
       "bots": 412, "sessions": 1930,
       "firstSeen": "2026-09-01T03:12:44Z", "lastSeen": "2026-12-06T09:58:10Z",
       "maxStage": "payload" },
-    { "key": "unknown", "asn": null, "asOrg": null, "country": null,
+    { "key": "unknown", "asn": null, "asOrg": null, "country": null, "protocolVersion": null,
       "bots": 17, "sessions": 52,
       "firstSeen": "2026-10-14T08:00:01Z", "lastSeen": "2026-12-05T22:41:00Z",
       "maxStage": "login" }
@@ -61,9 +80,11 @@ All sorts are descending. Ties on the sort value are broken by `key` ascending. 
 
 - `generatedAt` is the time at which the group figures were computed, RFC 3339 in UTC.
 - `by` echoes the request.
-- `key`: for `by=asn` the decimal ASN as a string; for `by=country` the ISO 3166-1 alpha-2 code in upper case; `unknown` for bots without the key.
+- `key`: for `by=asn` the decimal ASN as a string; for `by=country` the ISO 3166-1 alpha-2 code in upper case; for `by=protocol` the decimal protocol version; `unknown` for the bucket without the key.
 - `asn` and `asOrg` are filled for `by=asn` only. `asOrg` is the `as_org` of the bot in the group with the most recent `last_seen` whose `as_org` is not NULL, and `null` when none has one.
 - `country` is filled for `by=country` only.
+- `protocolVersion` (integer or `null`) is filled for `by=protocol` only; it is `null` for every other grouping and for `unknown`.
+- **`by=protocol`** groups sessions by `protocol_version`. A bot appears in every group for a version that at least one of its sessions used, so the `bots` of all groups can add up to more than the number of bots. `sessions` counts only sessions of that version; `bots`, `firstSeen`, `lastSeen` and `maxStage` are computed over the bots with at least one such session. A session without a protocol version counts in `unknown`, which is the only group where a session, not a bot, decides the bucket.
 - `bots` is the number of bot rows (addresses) in the group; `sessions` is the sum of their `sessions`; `firstSeen` is the minimum of their `first_seen`; `lastSeen` the maximum of their `last_seen`; `maxStage` the furthest `max_stage` of any bot in the group, mapped to `ping`, `login`, `chat_or_command` or `payload`.
 - Integers are never rounded. No timestamp is shortened.
 - The response has no `nextCursor`. The number of items is at most `limit`.
@@ -76,8 +97,9 @@ Error bodies: a JSON object with an error message, as in the other endpoints, wi
 One statement per request, with the grouping key as a parameter-free `CASE` expression, not as concatenated SQL:
 
 - `visible` = `bots` rows without a matching `suppressed_ips` row;
-- aggregate over `visible` grouped by the key: `count(*)`, `sum(sessions)`, `min(first_seen)`, `max(last_seen)`, `max(max_stage)`;
+- for `by=asn` and `by=country`: aggregate over `visible` grouped by the key: `count(*)`, `sum(sessions)`, `min(first_seen)`, `max(last_seen)`, `max(max_stage)`;
 - `asOrg` taken from a `DISTINCT ON (key)` over rows with a non-NULL `as_org`, ordered by `last_seen DESC`, in the same statement;
+- for `by=protocol`: the sessions of `visible` bots grouped by `protocol_version`; `bots` is the count of distinct bots, `sessions` the count of sessions, and the bot figures come from a join back to `bots`;
 - ordering by the sort column descending, then by the key ascending; `LIMIT` is a bound parameter.
 
 The limit and the sort are validated before the query. Only the sort column is chosen from a fixed list in Go; no user text reaches the SQL text.
@@ -88,6 +110,7 @@ No index is added by default. The group query scans `bots` once per request. The
 
 - `bots_asn_idx ON bots (asn, last_seen DESC, ip DESC)` for the `asn` filter and for `by=asn` with the newest-first order;
 - `bots_country_idx ON bots (country)` for `by=country`.
+- `sessions_protocol_idx ON sessions (protocol_version)` for `by=protocol` and the `protocol` filter, only if the plan check shows it is needed.
 
 Both indexes are plain B-tree indexes on existing columns; they do not change any row.
 
@@ -107,6 +130,8 @@ Verification status: the statement is written against the `0001_init.sql` schema
 - Positive: no new table, job or dependency.
 - Negative: each uncached group request scans `bots`. The 60-second cache bounds this to one scan per distinct query per minute per replica.
 - Negative: group keys are not cached across replicas; each replica computes its own copy.
+- Negative: `by=protocol` counts bots in several groups; the website must not add the group `bots` values up as a bot total.
+- Negative: the four session filters add `EXISTS` subqueries; their cost depends on the sessions per bot and is measured in the plan check.
 - Negative: the text order of ASN keys looks odd (`10` before `2`). The website sorts for display if it needs numeric order.
 - The bounded cache from `add-stats-api` (256 keys) holds group results too, so a burst of distinct group queries can evict bot-view entries. This is accepted; the cache stays bounded.
 
@@ -114,3 +139,5 @@ Verification status: the statement is written against the `0001_init.sql` schema
 
 1. Response-time target for the group endpoint and for `/v1/bots?asn=`: the maintainer names a number (for example p95 on the live database). Until then the plan check proposes 200 ms of `EXPLAIN ANALYZE` execution time on the seeded database as the pass rule, which the maintainer confirms or replaces.
 2. Whether the website needs `asOrg` for `by=country`: not in this contract; add it only if the website asks for it in its own proposal.
+3. Session scope of the Shodan-style filters: this change evaluates each filter independently over a bot's sessions (see "Shodan-style bot filters"). If the maintainer wants "the same connection" semantics, the change is a single `EXISTS` over sessions with all conditions; decide before the code pull request.
+4. Brand casing: the pattern admits lower-case only (`brand=Vanilla` is 400). If the website should accept any case, the validation changes to fold the value before the pattern check; decide before the code pull request.

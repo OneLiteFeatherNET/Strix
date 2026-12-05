@@ -2,7 +2,7 @@
 
 ### Requirement: The group list groups bots by network or by country
 
-THE service SHALL serve `GET /v1/groups` with the required parameter `by`, which SHALL be `asn` or `country`. For `by=asn`, THE service SHALL group the bot rows by `asn`, and for `by=country` by `country`. Bot rows without the grouping value SHALL form one group with `key` `unknown`.
+THE service SHALL serve `GET /v1/groups` with the required parameter `by`, which SHALL be `asn`, `country` or `protocol`. For `by=asn`, THE service SHALL group the bot rows by `asn`, and for `by=country` by `country`. Bot rows without the grouping value SHALL form one group with `key` `unknown`.
 
 #### Scenario: Groups by network
 
@@ -18,9 +18,18 @@ THE service SHALL serve `GET /v1/groups` with the required parameter `by`, which
 - **THEN** the group with `key` `DE` has `country` `DE`, `asn` `null` and `asOrg` `null`
 - **AND** its `bots` is 2
 
-### Requirement: Each group item states its key and its network fields
+### Requirement: Each group item has a key
 
-THE service SHALL give each group item a `key`: the decimal ASN as a string for `by=asn`, the ISO alpha-2 code in upper case for `by=country`, and `unknown` for bots without the grouping value. For `by=asn`, `asn` SHALL be the integer, `asOrg` the `as_org` of the bot in the group with the most recent `last_seen` that has one (or `null`), and `country` `null`. For `by=country`, `country` SHALL be the code, and `asn` and `asOrg` `null`. For `unknown`, `asn` and `country` SHALL be `null`.
+THE service SHALL give each group item a `key`: the decimal ASN for `by=asn`, the upper-case alpha-2 code for `by=country`, the decimal protocol version for `by=protocol`, and `unknown` for the bucket without the grouping value.
+
+#### Scenario: Group keys
+
+- **WHEN** a client requests `/v1/groups?by=country`
+- **THEN** every key is an upper-case two-letter code or `unknown`
+
+### Requirement: Network fields follow the grouping
+
+THE service SHALL fill `asn` with the integer and `asOrg` with the `as_org` of the bot with the most recent `last_seen` that has one (or `null`) for `by=asn`, and SHALL fill `country` with the code for `by=country`. Every network field that the grouping does not fill SHALL be `null`, and `protocolVersion` SHALL be `null` except for `by=protocol`.
 
 #### Scenario: Unknown bucket
 
@@ -51,6 +60,25 @@ THE service SHALL report in each group item `bots` (the number of bot rows in th
 - **WHEN** a client requests `/v1/groups?by=country`
 - **THEN** the response has `generatedAt`, `by` `country` and an `items` array
 - **AND** the response has no `nextCursor`
+
+### Requirement: Protocol groups count a bot once for every version it used
+
+THE service SHALL accept `by=protocol` on `GET /v1/groups` and SHALL group the sessions by their protocol version. A bot SHALL appear in every group for a version that at least one of its sessions used. `sessions` SHALL count only the sessions with that version, and `bots`, `firstSeen`, `lastSeen` and `maxStage` SHALL be computed over the bots that have at least one such session.
+
+#### Scenario: Groups by protocol version
+
+- **GIVEN** bot A with two sessions, one with protocol version `763` and one with `767`
+- **AND** bot B with one session with protocol version `763`
+- **WHEN** a client requests `/v1/groups?by=protocol`
+- **THEN** the group `763` has `protocolVersion` 763, `bots` 2 and `sessions` 2
+- **AND** the group `767` has `bots` 1 and `sessions` 1
+- **AND** bot A is counted in both groups
+
+#### Scenario: A session without a protocol version
+
+- **GIVEN** bot C has one session without a protocol version
+- **WHEN** a client requests `/v1/groups?by=protocol`
+- **THEN** a group with `key` `unknown` has `protocolVersion` `null` and counts bot C
 
 ### Requirement: The group list sorts descending with a fixed tie-break and a bounded size
 
@@ -119,9 +147,11 @@ NO response of `GET /v1/groups` SHALL contain a source address, a username, a br
 
 ## MODIFIED Requirements
 
-### Requirement: The bot list filters by sort, stage, country and text
+### Requirement: The bot list filters by sort, stage, country, network, protocol, brand, username, server and text
 
-THE service SHALL accept `sort` with the values `last_seen`, `first_seen` and `sessions`; `stage` with the values `ping`, `login`, `chat_or_command` and `payload`; `country` as a two-letter ISO code in either case; `asn` as a positive decimal integer; and `q` of 1 to 64 characters. WHEN several filters are given, THE service SHALL return only the bots that match all of them. `q` SHALL match the start of the address or a case-insensitive part of the organisation name, and `LIKE` metacharacters in `q` SHALL match literally. A bot without an ASN SHALL NOT match any `asn` value.
+THE service SHALL accept `sort` with the values `last_seen`, `first_seen` and `sessions`; `stage` with the values `ping`, `login`, `chat_or_command` and `payload`; `country` as a two-letter ISO code in either case; `asn` as a positive decimal integer; `q` of 1 to 64 characters; `protocol` as a decimal integer from -1 to 100000; `brand` of 1 to 32 characters from `a-z`, `0-9`, `.`, `_` and `-`; `username` of 1 to 16 characters from `A-Z`, `a-z`, `0-9` and `_`; and `server` of 1 to 255 characters without control characters or spaces. Every other value, and every repeated parameter, SHALL be answered with 400. WHEN several filters are given, THE service SHALL return only the bots that match all of them. `q` SHALL match the start of the address or a case-insensitive part of the organisation name, and `LIKE` metacharacters in `q` SHALL match literally. A bot without an ASN SHALL NOT match any `asn` value.
+
+`protocol` SHALL match a bot that has at least one session with that protocol version. `brand` SHALL match a bot that has at least one session whose client brand, lower-cased, equals the value. `username` SHALL match a bot that sent that username in at least one session, compared case-insensitively for an exact match. `server` SHALL match a bot that has at least one session whose server address equals the value, compared case-insensitively. Each of these four filters SHALL be evaluated over the sessions of the bot independently of the others.
 
 #### Scenario: Country filter
 
@@ -143,6 +173,68 @@ THE service SHALL accept `sort` with the values `last_seen`, `first_seen` and `s
 - **WHEN** a client requests `/v1/bots?asn=64500&stage=payload`
 - **THEN** every item has `asn` 64500 and `maxStage` `payload`
 
+#### Scenario: Protocol filter
+
+- **GIVEN** bot A has a session with protocol version `763`, bot B has only sessions with `767`
+- **WHEN** a client requests `/v1/bots?protocol=763`
+- **THEN** bot A is in the list and bot B is not
+
+#### Scenario: Protocol filter with a bot that has two versions
+
+- **GIVEN** bot A has sessions with protocol versions `763` and `767`
+- **WHEN** a client requests `/v1/bots?protocol=767`
+- **THEN** bot A is in the list
+
+#### Scenario: Brand filter is lower-cased
+
+- **GIVEN** bot A has a session whose client brand is `Vanilla`
+- **WHEN** a client requests `/v1/bots?brand=vanilla`
+- **THEN** bot A is in the list
+
+#### Scenario: Username filter is case-insensitive exact
+
+- **GIVEN** bot A sent the username `Admin` in one session
+- **WHEN** a client requests `/v1/bots?username=admin`
+- **THEN** bot A is in the list
+- **AND** a request for `/v1/bots?username=adm` does not return bot A
+
+#### Scenario: Server filter is case-insensitive
+
+- **GIVEN** bot A has a session with server address `Play.Example.net`
+- **WHEN** a client requests `/v1/bots?server=play.example.NET`
+- **THEN** bot A is in the list
+
+#### Scenario: Filters combine across sessions
+
+- **GIVEN** bot A has a session with protocol `763` and another session with username `admin`
+- **WHEN** a client requests `/v1/bots?protocol=763&username=admin`
+- **THEN** bot A is in the list
+
+#### Scenario: Invalid protocol
+
+- **WHEN** a client requests `/v1/bots?protocol=100001`
+- **THEN** the response status is 400
+
+#### Scenario: Non-numeric protocol
+
+- **WHEN** a client requests `/v1/bots?protocol=76a`
+- **THEN** the response status is 400
+
+#### Scenario: Brand with upper-case letters
+
+- **WHEN** a client requests `/v1/bots?brand=Vanilla`
+- **THEN** the response status is 400
+
+#### Scenario: Username too long
+
+- **WHEN** a client requests `/v1/bots?username=abcdefghijklmnopq`
+- **THEN** the response status is 400
+
+#### Scenario: Server with a space
+
+- **WHEN** a client requests `/v1/bots?server=play example.net`
+- **THEN** the response status is 400
+
 #### Scenario: Invalid country
 
 - **WHEN** a client requests `/v1/bots?country=Germany`
@@ -156,6 +248,11 @@ THE service SHALL accept `sort` with the values `last_seen`, `first_seen` and `s
 #### Scenario: Repeated parameter
 
 - **WHEN** a client requests `/v1/bots?stage=login&stage=payload`
+- **THEN** the response status is 400
+
+#### Scenario: Repeated new parameter
+
+- **WHEN** a client requests `/v1/bots?brand=vanilla&brand=fabric`
 - **THEN** the response status is 400
 
 ### Requirement: Responses are cacheable by browsers and limited to the website origins
