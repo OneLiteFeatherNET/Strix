@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.0.1...v1.1.0) (2026-12-05)
+
+
+### Features
+
+* **api:** add the bot groups endpoint ([#10](https://github.com/OneLiteFeatherNET/Strix/issues/10)) ([119ea5f](https://github.com/OneLiteFeatherNET/Strix/commit/119ea5f81dc5568d08e55569be45a37b2ea254b6))
+
+
+### Documentation
+
+* **openspec:** propose add-activity-stream ([#8](https://github.com/OneLiteFeatherNET/Strix/issues/8)) ([c0f35c9](https://github.com/OneLiteFeatherNET/Strix/commit/c0f35c9431cc61a94f482744f893cc2e41173a1a))
+* **openspec:** propose add-bot-groups ([#7](https://github.com/OneLiteFeatherNET/Strix/issues/7)) ([758ab00](https://github.com/OneLiteFeatherNET/Strix/commit/758ab009e5aa039f6ef1e1a221e3a2fbaad707ad))
+
 ## [1.0.1](https://github.com/OneLiteFeatherNET/Strix/compare/v1.0.0...v1.0.1) (2026-12-05)
 
 
