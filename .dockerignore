@@ -1,0 +1,9 @@
+# The Go build needs only the Go sources and the module files.
+.git
+.claude
+.github
+openspec/
+*.md
+LICENSE
+bin/
+dist/
