@@ -6,17 +6,17 @@ THE service SHALL answer `GET /healthz` with status 200 while its process is run
 
 #### Scenario: Stores are down
 
-- **GIVEN** Mimir and Loki are unreachable
+- **GIVEN** Mimir, Loki and PostgreSQL are unreachable
 - **WHEN** the liveness endpoint is requested
 - **THEN** the response status is 200
 
-### Requirement: Readiness requires a valid configuration
+### Requirement: Readiness requires a valid configuration and a migrated schema
 
-THE service SHALL answer `GET /readyz` with status 200 only after its configuration has been validated successfully, and with status 503 before that.
+THE service SHALL answer `GET /readyz` with status 200 only after its configuration has been validated successfully and its database schema has been migrated to the version the binary expects, and with status 503 before that.
 
-#### Scenario: Valid configuration
+#### Scenario: Valid configuration and schema
 
-- **GIVEN** every required setting is present and well-formed
+- **GIVEN** every required setting is present and well-formed, and the schema is current
 - **WHEN** the readiness endpoint is requested after start-up
 - **THEN** the response status is 200
 
@@ -26,9 +26,16 @@ THE service SHALL answer `GET /readyz` with status 200 only after its configurat
 - **WHEN** the readiness endpoint is requested
 - **THEN** the response status is 503
 
+#### Scenario: Database not reachable at start-up
+
+- **GIVEN** the configuration is valid and PostgreSQL refuses connections at start-up
+- **WHEN** the readiness endpoint is requested
+- **THEN** the response status is 503
+- **AND** the service retries the migrations until PostgreSQL answers
+
 ### Requirement: Invalid configuration stops the service with a clear message
 
-IF a required setting is missing or malformed, THEN THE service SHALL NOT serve statistics, SHALL NOT become ready, and SHALL log the name of the setting that is wrong. THE service SHALL NOT print the value of any secret or credential in that message.
+IF a required setting is missing or malformed, THEN THE service SHALL NOT serve statistics, SHALL NOT become ready, and SHALL log the name of the setting that is wrong. THE service SHALL NOT print the value of any secret or credential in that message, including the database URL.
 
 #### Scenario: Malformed store address
 
@@ -38,12 +45,19 @@ IF a required setting is missing or malformed, THEN THE service SHALL NOT serve 
 - **AND** the log contains no credential value
 - **AND** the readiness endpoint does not return 200
 
-### Requirement: Readiness does not depend on the stores
+#### Scenario: Malformed database URL
 
-THE service SHALL NOT fail readiness because a store is temporarily unreachable, so that a store outage does not cause the service to be taken out of rotation. Store outages are handled by the caching rules.
+- **GIVEN** `STRIX_DATABASE_URL` is set to a value with an invalid scheme
+- **WHEN** the service starts
+- **THEN** the log names `STRIX_DATABASE_URL` as invalid
+- **AND** the log contains neither the value nor any part of it
+
+### Requirement: Readiness does not depend on the stores after start-up
+
+ONCE the service is ready, THE service SHALL keep answering 200 on `GET /readyz` while a store is temporarily unreachable, so that a store outage does not cause the service to be taken out of rotation. Store outages are handled by the caching and ingestion rules.
 
 #### Scenario: Store outage after start-up
 
-- **GIVEN** the configuration was valid at start-up
+- **GIVEN** the configuration was valid at start-up and the service is ready
 - **WHEN** Loki becomes unreachable
 - **THEN** the readiness endpoint still returns 200
