@@ -126,6 +126,32 @@ func (s *Store) ListBots(ctx context.Context, f store.BotFilter) ([]store.BotRow
 	return out, nil
 }
 
+// BotsByAddress returns the public bots among ips in one query, in no particular order. Suppressed
+// addresses and addresses without a bot row are absent.
+func (s *Store) BotsByAddress(ctx context.Context, ips []netip.Addr) ([]store.BotRow, error) {
+	if len(ips) == 0 {
+		return nil, nil
+	}
+	query := "SELECT " + botColumns + " FROM bots b WHERE b.ip = ANY($1::inet[]) AND " + notSuppressed
+	rows, err := s.pool.Query(ctx, query, ips)
+	if err != nil {
+		return nil, fmt.Errorf("store: bots by address: %w", err)
+	}
+	defer rows.Close()
+	var out []store.BotRow
+	for rows.Next() {
+		row, err := scanBot(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan bot: %w", err)
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: bots by address: %w", err)
+	}
+	return out, nil
+}
+
 // BotDetail returns one bot with up to sessionLimit sessions, newest first, and up to eventLimit
 // events of each session in time order. ok is false when the address is unknown or suppressed.
 func (s *Store) BotDetail(ctx context.Context, ip netip.Addr, sessionLimit, eventLimit int) (store.BotDetail, bool, error) {

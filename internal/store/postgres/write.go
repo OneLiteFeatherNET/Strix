@@ -58,6 +58,10 @@ FROM unnest($1::bytea[], $2::uuid[], $3::inet[], $4::timestamptz[], $5::text[], 
   AS x (dedup_key, session_id, ip, ts, event, command, text, payload_kind, payload_source)
 ON CONFLICT (dedup_key) DO NOTHING`
 
+	// notifyBotsSQL sends one notification per distinct address of the batch on the bots channel. The
+	// notifications are delivered only when the transaction commits.
+	notifyBotsSQL = "SELECT pg_notify('" + BotsChannel + "', host(t.ip)) FROM unnest($1::inet[]) AS t (ip)"
+
 	upsertCursorSQL = `
 INSERT INTO ingest_cursor (name, position, updated_at) VALUES ($1, $2, now())
 ON CONFLICT (name) DO UPDATE SET
@@ -121,6 +125,9 @@ func (s *Store) WriteBatch(ctx context.Context, b store.Batch) (store.WriteResul
 		res.Inserted = inserted
 		if err := recomputeBots(ctx, tx, touched); err != nil {
 			return store.WriteResult{}, err
+		}
+		if _, err := tx.Exec(ctx, notifyBotsSQL, touched); err != nil {
+			return store.WriteResult{}, fmt.Errorf("store: notify changed bots: %w", err)
 		}
 	}
 
