@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/OneLiteFeatherNET/Strix/compare/v1.0.0...v1.0.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **api:** include the in-progress bucket in the stats series ([#5](https://github.com/OneLiteFeatherNET/Strix/issues/5)) ([7f9332e](https://github.com/OneLiteFeatherNET/Strix/commit/7f9332e57ddedb7c000208b628c78404953aaaa1))
+
 ## 1.0.0 (2026-12-05)
 
 
