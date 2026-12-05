@@ -28,7 +28,7 @@ Store tests that need PostgreSQL are integration tests (tag `integration`). Each
 - [ ] 1.6 Red: `ListBots` with an ASN filter returns only bots of that ASN; a bot without an ASN never matches; the filter combines with `stage` as an AND.
 - [ ] 1.7 Red: `ListBots` with `protocol` returns a bot that has at least one session with that version, also when the bot has sessions with other versions; a bot with only other versions is absent.
 - [ ] 1.8 Red: `ListBots` with `brand` matches the lower-cased session brand; `username` matches case-insensitively and only exactly (`adm` does not match `admin`); `server` matches case-insensitively; each of the four filters is evaluated over sessions independently.
-- [ ] 1.9 Red: ingestion stores the protocol version as the canonical decimal string for the Lanius fixture values, so that the `protocol` filter matches what ingestion wrote (checks the assumption in `design.md`).
+- [ ] 1.9 Red: ingestion stores the protocol version as a decimal string for the Lanius fixture values, as the telemetry contract states, so that the `protocol` filter matches what ingestion wrote (the check of `design.md`, "Protocol storage").
 - [ ] 1.10 Red: `by=protocol` counts a bot once for each version it used (a bot with versions 763 and 767 is in both groups); `sessions` counts only sessions of that version; `bots`, `firstSeen`, `lastSeen` and `maxStage` are computed over the bots with such a session; sessions without a version form the `unknown` group with `protocolVersion` `null`.
 - [ ] 1.11 Red: for `by=asn` and `by=country`, the item's `protocolVersion` is `null`.
 
@@ -46,7 +46,7 @@ Unit tests use a fake store that counts its calls and records its arguments. No 
 - [ ] 3.2 Red: `/v1/groups` without `sort` and `limit` passes `sort=bots` and `limit=50` to the store.
 - [ ] 3.3 Red: `/v1/bots` answers 400 for `asn=0`, `asn=-1`, `asn=AS64500` and a repeated `asn`; `asn=64500` passes the value to the store filter.
 - [ ] 3.4 Red: `/v1/groups?by=protocol` is accepted; `by=PROTOCOL` and `by=protocol&by=asn` answer 400.
-- [ ] 3.5 Red: `/v1/bots` answers 400 for `protocol=100001`, `protocol=-2`, `protocol=76a`, `brand=Vanilla`, `brand` of 33 characters, `username` of 17 characters or with `-`, `server` with a space or a control character or 256 characters, and a repeated `protocol`, `brand`, `username` or `server`; each accepted boundary value (`protocol=-1`, `protocol=100000`, 32-character brand, 16-character username, 255-character server) reaches the store.
+- [ ] 3.5 Red: `/v1/bots` answers 400 for `protocol=100001`, `protocol=-2`, `protocol=76a`, `brand` of 33 characters, `brand` with a character outside `A-Za-z0-9._-`, `username` of 17 characters or with `-`, `server` with a space or a control character or 256 characters, and a repeated `protocol`, `brand`, `username` or `server`; each accepted boundary value (`protocol=-1`, `protocol=100000`, `brand=Vanilla` reaching the store as `vanilla`, 32-character brand, 16-character username, 255-character server) reaches the store.
 - [ ] 3.6 Green: the query validation for groups and the ASN parameter in the `api` package, using the same error body as the other endpoints. Verification: tests 3.1 to 3.5 pass.
 
 ## 4. HTTP headers, cache and privacy (red, green)

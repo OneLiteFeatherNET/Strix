@@ -149,9 +149,9 @@ NO response of `GET /v1/groups` SHALL contain a source address, a username, a br
 
 ### Requirement: The bot list filters by sort, stage, country, network, protocol, brand, username, server and text
 
-THE service SHALL accept `sort` with the values `last_seen`, `first_seen` and `sessions`; `stage` with the values `ping`, `login`, `chat_or_command` and `payload`; `country` as a two-letter ISO code in either case; `asn` as a positive decimal integer; `q` of 1 to 64 characters; `protocol` as a decimal integer from -1 to 100000; `brand` of 1 to 32 characters from `a-z`, `0-9`, `.`, `_` and `-`; `username` of 1 to 16 characters from `A-Z`, `a-z`, `0-9` and `_`; and `server` of 1 to 255 characters without control characters or spaces. Every other value, and every repeated parameter, SHALL be answered with 400. WHEN several filters are given, THE service SHALL return only the bots that match all of them. `q` SHALL match the start of the address or a case-insensitive part of the organisation name, and `LIKE` metacharacters in `q` SHALL match literally. A bot without an ASN SHALL NOT match any `asn` value.
+THE service SHALL accept `sort` with the values `last_seen`, `first_seen` and `sessions`; `stage` with the values `ping`, `login`, `chat_or_command` and `payload`; `country` as a two-letter ISO code in either case; `asn` as a positive decimal integer; `q` of 1 to 64 characters; `protocol` as a decimal integer from -1 to 100000; `brand` of 1 to 32 characters from `A-Z`, `a-z`, `0-9`, `.`, `_` and `-`, lower-cased by the service before matching; `username` of 1 to 16 characters from `A-Z`, `a-z`, `0-9` and `_`; and `server` of 1 to 255 characters without control characters or spaces. Every other value, and every repeated parameter, SHALL be answered with 400. WHEN several filters are given, THE service SHALL return only the bots that match all of them. `q` SHALL match the start of the address or a case-insensitive part of the organisation name, and `LIKE` metacharacters in `q` SHALL match literally. A bot without an ASN SHALL NOT match any `asn` value.
 
-`protocol` SHALL match a bot that has at least one session with that protocol version. `brand` SHALL match a bot that has at least one session whose client brand, lower-cased, equals the value. `username` SHALL match a bot that sent that username in at least one session, compared case-insensitively for an exact match. `server` SHALL match a bot that has at least one session whose server address equals the value, compared case-insensitively. Each of these four filters SHALL be evaluated over the sessions of the bot independently of the others.
+`protocol` SHALL match a bot that has at least one session with that protocol version. `brand` SHALL match a bot that has at least one session whose client brand, lower-cased, equals the lower-cased value. `username` SHALL match a bot that sent that username in at least one session, compared case-insensitively for an exact match. `server` SHALL match a bot that has at least one session whose server address equals the value, compared case-insensitively. Each of these four filters SHALL be evaluated over the sessions of the bot independently of the others.
 
 #### Scenario: Country filter
 
@@ -220,10 +220,11 @@ THE service SHALL accept `sort` with the values `last_seen`, `first_seen` and `s
 - **WHEN** a client requests `/v1/bots?protocol=76a`
 - **THEN** the response status is 400
 
-#### Scenario: Brand with upper-case letters
+#### Scenario: Brand with upper-case letters matches lower-cased brands
 
+- **GIVEN** bot A has a session whose client brand is `vanilla`
 - **WHEN** a client requests `/v1/bots?brand=Vanilla`
-- **THEN** the response status is 400
+- **THEN** bot A is in the list
 
 #### Scenario: Username too long
 

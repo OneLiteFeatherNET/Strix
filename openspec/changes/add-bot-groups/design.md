@@ -37,15 +37,15 @@ Four filters on `GET /v1/bots` select bots by what they sent in their sessions. 
 | Parameter | Validation | Matches a bot that has at least one session with |
 |---|---|---|
 | `protocol` | decimal integer -1 to 100000 | `protocol_version` equal to the canonical decimal form of the value |
-| `brand` | 1 to 32 characters from `a-z 0-9 . _ -` | `lower(brand)` equal to the value |
+| `brand` | 1 to 32 characters from `A-Z a-z 0-9 . _ -` | `lower(brand)` equal to the lower-cased value |
 | `username` | 1 to 16 characters from `A-Z a-z 0-9 _` | `lower(username)` equal to `lower($n)` (exact, case-insensitive) |
 | `server` | 1 to 255 characters, no control characters or spaces | `lower(server_address)` equal to `lower($n)` |
 
 Decisions:
 
-- **Session scope.** Each of the four filters is evaluated over the bot's sessions independently. `protocol=763&username=admin` matches a bot that had protocol 763 in one session and the username `admin` in another. The alternative, one session must satisfy all of them, is stricter and better for "same connection" drill-downs. It was not chosen because the maintainer asked for Shodan-style per-host filters; the open question below records it.
-- **Protocol storage.** `sessions.protocol_version` is `text`. The API compares with the canonical decimal form. Values that are not canonical decimal in storage would never match, so task 1.9 checks that ingestion writes decimal strings for the Lanius protocol field.
-- **Brand case.** The brand pattern admits only lower-case letters, so `brand=Vanilla` answers 400 instead of being folded. The website lower-cases before it calls.
+- **Session scope (decided).** Each of the four filters is evaluated over the bot's sessions independently, as the maintainer decided: Shodan-style per-host matching. `protocol=763&username=admin` matches a bot that had protocol 763 in one session and the username `admin` in another. A "same connection" mode is not part of this change.
+- **Protocol storage.** `sessions.protocol_version` is `text`. Lanius emits `protocol_version` as a decimal string per the telemetry contract, and the API compares with that canonical decimal form. Task 1.9 keeps this as a check on the ingestion side.
+- **Brand case (decided).** The brand pattern accepts upper and lower case (`A-Za-z0-9._-`, 1 to 32 characters). The service lower-cases the value and matches it against the lower-cased session brand, so `brand=Vanilla` matches `vanilla`.
 - **Username source.** Sessions hold the username of each connection; the derived `bots.usernames` keeps only the 20 most recent distinct names and is not used, so that a name older than that still matches.
 - **Indexes.** No index is added for the four filters. `lower(...)` expressions cannot use a plain index, and the planner scans `sessions` by `ip` for each candidate bot. The plan check (task 5.1) covers them; if they miss the target, the fallback adds `sessions_protocol_idx (protocol_version)` and, if needed, expression indexes on `lower(brand)`, `lower(username)` and `lower(server_address)`.
 
@@ -139,5 +139,5 @@ Verification status: the statement is written against the `0001_init.sql` schema
 
 1. Response-time target for the group endpoint and for `/v1/bots?asn=`: the maintainer names a number (for example p95 on the live database). Until then the plan check proposes 200 ms of `EXPLAIN ANALYZE` execution time on the seeded database as the pass rule, which the maintainer confirms or replaces.
 2. Whether the website needs `asOrg` for `by=country`: not in this contract; add it only if the website asks for it in its own proposal.
-3. Session scope of the Shodan-style filters: this change evaluates each filter independently over a bot's sessions (see "Shodan-style bot filters"). If the maintainer wants "the same connection" semantics, the change is a single `EXISTS` over sessions with all conditions; decide before the code pull request.
-4. Brand casing: the pattern admits lower-case only (`brand=Vanilla` is 400). If the website should accept any case, the validation changes to fold the value before the pattern check; decide before the code pull request.
+3. Closed: session scope of the Shodan-style filters. Each filter matches independently over a bot's sessions (see "Shodan-style bot filters").
+4. Closed: brand casing. The brand is accepted in any case and lower-cased before matching; `brand=Vanilla` matches `vanilla`.
