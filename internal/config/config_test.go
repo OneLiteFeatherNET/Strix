@@ -79,8 +79,8 @@ func TestLoadUsesDefaultIngestInterval(t *testing.T) {
 	t.Parallel()
 	cfg, err := loadEnv(validEnv())
 	requireNoError(t, err)
-	if cfg.IngestInterval != 30*time.Second {
-		t.Errorf("IngestInterval = %v, want default 30s when STRIX_INGEST_INTERVAL is absent", cfg.IngestInterval)
+	if cfg.IngestInterval != 5*time.Second {
+		t.Errorf("IngestInterval = %v, want default 5s when STRIX_INGEST_INTERVAL is absent", cfg.IngestInterval)
 	}
 }
 
@@ -262,9 +262,9 @@ func TestLoadRejectsDatabaseURLWithoutPostgresSchemeOrHost(t *testing.T) {
 	}
 }
 
-func TestLoadRejectsIngestIntervalBelowFiveSeconds(t *testing.T) {
+func TestLoadRejectsIngestIntervalBelowTwoSeconds(t *testing.T) {
 	t.Parallel()
-	values := []string{"0s", "1s", "4999ms", "4s", "-30s"}
+	values := []string{"0s", "1s", "1999ms", "-30s"}
 	for _, value := range values {
 		t.Run(value, func(t *testing.T) {
 			env := validEnv()
@@ -275,15 +275,28 @@ func TestLoadRejectsIngestIntervalBelowFiveSeconds(t *testing.T) {
 	}
 }
 
-func TestLoadAcceptsIngestIntervalOfFiveSecondsOrMore(t *testing.T) {
+func TestLoadRejectsIngestIntervalAboveSixtySeconds(t *testing.T) {
+	t.Parallel()
+	values := []string{"61s", "5m"}
+	for _, value := range values {
+		t.Run(value, func(t *testing.T) {
+			env := validEnv()
+			env["STRIX_INGEST_INTERVAL"] = value
+			_, err := loadEnv(env)
+			requireConfigError(t, err, "STRIX_INGEST_INTERVAL")
+		})
+	}
+}
+
+func TestLoadAcceptsIngestIntervalFromTwoToSixtySeconds(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		value string
 		want  time.Duration
 	}{
+		{value: "2s", want: 2 * time.Second},
 		{value: "5s", want: 5 * time.Second},
-		{value: "90s", want: 90 * time.Second},
-		{value: "2m", want: 2 * time.Minute},
+		{value: "60s", want: 60 * time.Second},
 	}
 	for _, tt := range tests {
 		t.Run(tt.value, func(t *testing.T) {
@@ -294,6 +307,94 @@ func TestLoadAcceptsIngestIntervalOfFiveSecondsOrMore(t *testing.T) {
 			if cfg.IngestInterval != tt.want {
 				t.Errorf("IngestInterval = %v, want %v", cfg.IngestInterval, tt.want)
 			}
+		})
+	}
+}
+
+func TestLoadUsesDefaultStreamLimits(t *testing.T) {
+	t.Parallel()
+	cfg, err := loadEnv(validEnv())
+	requireNoError(t, err)
+	if cfg.StreamMax != 500 {
+		t.Errorf("StreamMax = %d, want default 500", cfg.StreamMax)
+	}
+	if cfg.StreamMaxPerIP != 4 {
+		t.Errorf("StreamMaxPerIP = %d, want default 4", cfg.StreamMaxPerIP)
+	}
+}
+
+func TestLoadAcceptsPositiveStreamLimits(t *testing.T) {
+	t.Parallel()
+	env := validEnv()
+	env["STRIX_STREAM_MAX"] = "1000"
+	env["STRIX_STREAM_MAX_PER_IP"] = "8"
+	cfg, err := loadEnv(env)
+	requireNoError(t, err)
+	if cfg.StreamMax != 1000 || cfg.StreamMaxPerIP != 8 {
+		t.Errorf("StreamMax, StreamMaxPerIP = %d, %d; want 1000, 8", cfg.StreamMax, cfg.StreamMaxPerIP)
+	}
+}
+
+func TestLoadRejectsStreamLimitsBelowOne(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		variable string
+		value    string
+	}{
+		{"STRIX_STREAM_MAX", "0"},
+		{"STRIX_STREAM_MAX", "-1"},
+		{"STRIX_STREAM_MAX", "many"},
+		{"STRIX_STREAM_MAX_PER_IP", "0"},
+		{"STRIX_STREAM_MAX_PER_IP", "2.5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.variable+"="+tt.value, func(t *testing.T) {
+			env := validEnv()
+			env[tt.variable] = tt.value
+			_, err := loadEnv(env)
+			requireConfigError(t, err, tt.variable)
+		})
+	}
+}
+
+func TestLoadUsesDefaultTrustedProxies(t *testing.T) {
+	t.Parallel()
+	cfg, err := loadEnv(validEnv())
+	requireNoError(t, err)
+	var got []string
+	for _, p := range cfg.TrustedProxies {
+		got = append(got, p.String())
+	}
+	want := []string{"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"}
+	if !slices.Equal(got, want) {
+		t.Errorf("TrustedProxies = %q, want the loopback and private ranges %q", got, want)
+	}
+}
+
+func TestLoadParsesTrustedProxyList(t *testing.T) {
+	t.Parallel()
+	env := validEnv()
+	env["STRIX_TRUSTED_PROXIES"] = " 10.42.0.0/16 , 2001:db8::/32,"
+	cfg, err := loadEnv(env)
+	requireNoError(t, err)
+	var got []string
+	for _, p := range cfg.TrustedProxies {
+		got = append(got, p.String())
+	}
+	if want := []string{"10.42.0.0/16", "2001:db8::/32"}; !slices.Equal(got, want) {
+		t.Errorf("TrustedProxies = %q, want %q", got, want)
+	}
+}
+
+func TestLoadRejectsTrustedProxyThatIsNotACIDR(t *testing.T) {
+	t.Parallel()
+	values := []string{"10.42.0.1", "10.42.0.0/33", "cluster.local"}
+	for _, value := range values {
+		t.Run(value, func(t *testing.T) {
+			env := validEnv()
+			env["STRIX_TRUSTED_PROXIES"] = "10.0.0.0/8," + value
+			_, err := loadEnv(env)
+			requireConfigError(t, err, "STRIX_TRUSTED_PROXIES")
 		})
 	}
 }

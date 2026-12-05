@@ -219,6 +219,21 @@ func (m *Memory) ListBots(_ context.Context, f store.BotFilter) ([]store.BotRow,
 	return rows, nil
 }
 
+// BotsByAddress returns the public bots among ips, in the order of ips.
+func (m *Memory) BotsByAddress(_ context.Context, ips []netip.Addr) ([]store.BotRow, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []store.BotRow
+	for _, ip := range ips {
+		bot, ok := m.bots[ip]
+		if !ok || m.isSuppressed(ip) {
+			continue
+		}
+		out = append(out, cloneBot(bot))
+	}
+	return out, nil
+}
+
 // matchesSessionFilters reports whether a bot matches the ASN filter and each session filter. Every
 // session filter is evaluated over the sessions of the bot on its own.
 func (m *Memory) matchesSessionFilters(ip netip.Addr, bot store.BotRow, f store.BotFilter) bool {

@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"path"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/OneLiteFeatherNET/Strix/internal/activity"
 	"github.com/OneLiteFeatherNET/Strix/internal/cache"
 	"github.com/OneLiteFeatherNET/Strix/internal/clock"
 	"github.com/OneLiteFeatherNET/Strix/internal/stats"
@@ -36,6 +38,11 @@ type Options struct {
 	// AllowedOrigins lists the browser origins that receive Access-Control-Allow-Origin. Each
 	// entry is compared with the Origin header exactly.
 	AllowedOrigins []string
+	// Activity is the broker of the activity stream. Nil answers the stream with 503.
+	Activity *activity.Broker
+	// TrustedProxies are the networks whose CF-Connecting-IP header names the client address of a
+	// stream. Other peers are taken by their TCP address.
+	TrustedProxies []netip.Prefix
 	// Logger receives one error line for every response that becomes 503. The line carries a fixed
 	// message and the figure or endpoint name only: never an address, a query, a cursor or the text
 	// of the backend error. Nil means slog.Default().
@@ -51,6 +58,9 @@ type Server struct {
 	origins map[string]struct{}
 	ready   atomic.Bool
 	mux     *http.ServeMux
+
+	activity *activity.Broker
+	trusted  []netip.Prefix
 
 	statsCache *cache.Cache[stats.Document]
 	// viewCache holds the bot list, bot detail, activity and group results together, so that they
@@ -119,11 +129,13 @@ func New(opts Options) *Server {
 	}
 
 	s := &Server{
-		store:   opts.Store,
-		stats:   opts.Stats,
-		clock:   clk,
-		log:     logger,
-		origins: origins,
+		store:    opts.Store,
+		stats:    opts.Stats,
+		clock:    clk,
+		log:      logger,
+		origins:  origins,
+		activity: opts.Activity,
+		trusted:  opts.TrustedProxies,
 		statsCache: cache.New[stats.Document](cache.Options{
 			Clock: clk, TTL: statsTTL, MaxKeys: statsKeys,
 		}),
@@ -138,6 +150,7 @@ func New(opts Options) *Server {
 	mux.HandleFunc("/v1/groups", s.handleGroups)
 	mux.HandleFunc("/v1/bots/{ip}", s.handleBot)
 	mux.HandleFunc("/v1/activity", s.handleActivity)
+	mux.HandleFunc("/v1/activity/stream", s.handleActivityStream)
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)
 	mux.HandleFunc("/", s.handleNotFound)

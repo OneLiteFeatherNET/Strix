@@ -280,6 +280,10 @@ type Store interface {
 	// ListBots returns up to f.Limit bots in the order of f.Sort.
 	ListBots(ctx context.Context, f BotFilter) ([]BotRow, error)
 
+	// BotsByAddress returns the public bots among ips, in the order of ips. Addresses that are
+	// suppressed or have no bot row are absent. The caller bounds the length of ips.
+	BotsByAddress(ctx context.Context, ips []netip.Addr) ([]BotRow, error)
+
 	// Groups returns up to f.Limit groups of the public bots, grouped by f.By and ordered by f.Sort
 	// descending, then by key ascending in byte order. Suppressed addresses are not counted.
 	Groups(ctx context.Context, f GroupFilter) ([]GroupRow, error)

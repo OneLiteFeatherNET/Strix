@@ -5,8 +5,10 @@
 package config
 
 import (
+	"net/netip"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -14,9 +16,17 @@ import (
 const (
 	defaultListen         = ":8080"
 	defaultJob            = "lanius"
-	defaultIngestInterval = 30 * time.Second
-	minIngestInterval     = 5 * time.Second
+	defaultIngestInterval = 5 * time.Second
+	minIngestInterval     = 2 * time.Second
+	maxIngestInterval     = 60 * time.Second
+	defaultStreamMax      = 500
+	defaultStreamMaxPerIP = 4
 )
+
+// defaultTrustedProxies are the networks of the cluster, where cloudflared runs, and loopback.
+var defaultTrustedProxies = []string{
+	"127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7",
+}
 
 const (
 	envListen         = "STRIX_LISTEN"
@@ -26,6 +36,9 @@ const (
 	envJob            = "STRIX_JOB"
 	envIngestInterval = "STRIX_INGEST_INTERVAL"
 	envAllowedOrigins = "STRIX_ALLOWED_ORIGINS"
+	envStreamMax      = "STRIX_STREAM_MAX"
+	envStreamMaxPerIP = "STRIX_STREAM_MAX_PER_IP"
+	envTrustedProxies = "STRIX_TRUSTED_PROXIES"
 )
 
 // jobPattern limits the job name, which is interpolated into LogQL and PromQL selectors.
@@ -43,10 +56,17 @@ type Config struct {
 	DatabaseURL string
 	// Job selects the Loki stream and the Mimir job label. Default "lanius".
 	Job string
-	// IngestInterval is the pause between Loki polls. Default 30s, at least 5s.
+	// IngestInterval is the pause between Loki polls. Default 5s, from 2s to 60s.
 	IngestInterval time.Duration
 	// AllowedOrigins lists the browser origins allowed by CORS. Optional.
 	AllowedOrigins []string
+	// StreamMax is the most activity streams one replica holds open. Default 500.
+	StreamMax int
+	// StreamMaxPerIP is the most activity streams one client address holds open. Default 4.
+	StreamMaxPerIP int
+	// TrustedProxies are the networks whose CF-Connecting-IP header is believed. Default: loopback
+	// and the private ranges.
+	TrustedProxies []netip.Prefix
 }
 
 // Error reports an invalid setting. Variable names the environment variable, and Reason is a
@@ -72,6 +92,8 @@ func Load(lookup func(key string) (value string, present bool)) (Config, error) 
 		Listen:         defaultListen,
 		Job:            defaultJob,
 		IngestInterval: defaultIngestInterval,
+		StreamMax:      defaultStreamMax,
+		StreamMaxPerIP: defaultStreamMaxPerIP,
 	}
 
 	if value, ok := setting(lookup, envListen); ok {
@@ -117,6 +139,34 @@ func Load(lookup func(key string) (value string, present bool)) (Config, error) 
 			return Config{}, err
 		}
 		cfg.AllowedOrigins = origins
+	}
+
+	if value, ok := setting(lookup, envStreamMax); ok {
+		n, err := parsePositive(envStreamMax, value)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.StreamMax = n
+	}
+
+	if value, ok := setting(lookup, envStreamMaxPerIP); ok {
+		n, err := parsePositive(envStreamMaxPerIP, value)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.StreamMaxPerIP = n
+	}
+
+	if value, ok := setting(lookup, envTrustedProxies); ok {
+		prefixes, err := parseTrustedProxies(value)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.TrustedProxies = prefixes
+	} else {
+		for _, raw := range defaultTrustedProxies {
+			cfg.TrustedProxies = append(cfg.TrustedProxies, netip.MustParsePrefix(raw))
+		}
 	}
 
 	return cfg, nil
@@ -169,10 +219,36 @@ func parseIngestInterval(value string) (time.Duration, error) {
 	if err != nil {
 		return 0, Error{Variable: envIngestInterval, Reason: "must be a duration such as 30s"}
 	}
-	if interval < minIngestInterval {
-		return 0, Error{Variable: envIngestInterval, Reason: "must be at least 5s"}
+	if interval < minIngestInterval || interval > maxIngestInterval {
+		return 0, Error{Variable: envIngestInterval, Reason: "must be from 2s to 60s"}
 	}
 	return interval, nil
+}
+
+// parsePositive parses a whole number of at least one.
+func parsePositive(variable, value string) (int, error) {
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 {
+		return 0, Error{Variable: variable, Reason: "must be a whole number of at least 1"}
+	}
+	return n, nil
+}
+
+// parseTrustedProxies splits a comma-separated list of CIDR prefixes. Empty items are dropped.
+func parseTrustedProxies(value string) ([]netip.Prefix, error) {
+	var prefixes []netip.Prefix
+	for _, item := range strings.Split(value, ",") {
+		raw := strings.TrimSpace(item)
+		if raw == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(raw)
+		if err != nil {
+			return nil, Error{Variable: envTrustedProxies, Reason: "each entry must be a CIDR such as 10.0.0.0/8"}
+		}
+		prefixes = append(prefixes, p)
+	}
+	return prefixes, nil
 }
 
 // parseAllowedOrigins splits a comma-separated list, trims each item and drops empty items.

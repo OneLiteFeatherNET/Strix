@@ -11,10 +11,12 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/OneLiteFeatherNET/Strix/internal/activity"
 	"github.com/OneLiteFeatherNET/Strix/internal/api"
 	"github.com/OneLiteFeatherNET/Strix/internal/clock"
 	"github.com/OneLiteFeatherNET/Strix/internal/ingest"
@@ -86,6 +88,17 @@ type Deps struct {
 	AllowedOrigins []string
 	// Clock is the time source of every timer and timestamp. Nil means the system clock.
 	Clock clock.Clock
+	// Notify is the dedicated LISTEN connection that feeds the activity stream. Nil starts no
+	// listener, so the stream carries no events. Optional.
+	Notify activity.Source
+	// StreamMax is the most activity streams one replica holds open. Zero means the default of the
+	// activity package.
+	StreamMax int
+	// StreamMaxPerIP is the most activity streams one client address holds open. Zero means the
+	// default of the activity package.
+	StreamMaxPerIP int
+	// TrustedProxies are the networks whose CF-Connecting-IP header names the client of a stream.
+	TrustedProxies []netip.Prefix
 	// Logger receives the service log. Nil means slog.Default().
 	Logger *slog.Logger
 }
@@ -130,8 +143,9 @@ type service struct {
 	gate     gate
 	srv      *http.Server
 	serveErr chan error // receives the result of srv.Serve once
+	broker   *activity.Broker
 	bgCancel context.CancelFunc
-	bg       sync.WaitGroup // the ingester and the retention job
+	bg       sync.WaitGroup // the ingester, the retention job and the activity listener
 }
 
 // newService applies the defaults of deps.
@@ -143,6 +157,12 @@ func newService(deps Deps) *service {
 	if s.log == nil {
 		s.log = slog.Default()
 	}
+	s.broker = activity.NewBroker(activity.Options{
+		Clock:         s.clk,
+		MaxStreams:    deps.StreamMax,
+		MaxPerAddress: deps.StreamMaxPerIP,
+		Logger:        s.log,
+	})
 	return s
 }
 
@@ -211,6 +231,8 @@ func (s *service) wire() {
 		Stats:          s.deps.Stats,
 		Clock:          s.clk,
 		AllowedOrigins: s.deps.AllowedOrigins,
+		Activity:       s.broker,
+		TrustedProxies: s.deps.TrustedProxies,
 		Logger:         s.log,
 	})
 	apiServer.MarkReady()
@@ -245,6 +267,21 @@ func (s *service) startBackground() {
 			s.log.Error("retention stopped with an error")
 		}
 	}()
+
+	if s.deps.Notify != nil {
+		listener := activity.NewListener(activity.ListenerOptions{
+			Source: s.deps.Notify,
+			Loader: api.NewBotLoader(s.deps.Store),
+			Broker: s.broker,
+			Clock:  s.clk,
+			Logger: s.log,
+		})
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			listener.Run(ctx)
+		}()
+	}
 }
 
 // shutdown stops the service in this order: the ingester and the retention job, the leader lock,
@@ -252,6 +289,8 @@ func (s *service) startBackground() {
 // clock. Every step runs even when an earlier one fails or the limit has passed.
 func (s *service) shutdown() error {
 	s.log.Info("shutting down")
+	// The streams end first, so that their handlers return before the HTTP server waits for them.
+	s.broker.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
