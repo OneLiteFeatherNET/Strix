@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.1.0...v1.2.0) (2026-12-05)
+
+
+### Features
+
+* **api:** stream bot activity as server-sent events ([#11](https://github.com/OneLiteFeatherNET/Strix/issues/11)) ([a7b9318](https://github.com/OneLiteFeatherNET/Strix/commit/a7b93184db9bac7c23a80107aa9d75d20611e6ec))
+
 ## [1.1.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.0.1...v1.1.0) (2026-12-05)
 
 
