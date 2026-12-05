@@ -52,10 +52,10 @@ type Server struct {
 	ready   atomic.Bool
 	mux     *http.ServeMux
 
-	statsCache    *cache.Cache[stats.Document]
-	botsCache     *cache.Cache[botListBody]
-	botCache      *cache.Cache[botDetailBody]
-	activityCache *cache.Cache[activityBody]
+	statsCache *cache.Cache[stats.Document]
+	// viewCache holds the bot list, bot detail, activity and group results together, so that they
+	// share one bound of botViewKeys keys (stats-caching spec).
+	viewCache *cache.Cache[any]
 }
 
 // Cache lifetimes and sizes (design.md, decision 3 and the stats-caching spec).
@@ -82,6 +82,7 @@ const (
 	msgBotsUnavailable     = "bots are temporarily unavailable"
 	msgBotUnavailable      = "bot is temporarily unavailable"
 	msgActivityUnavailable = "activity is temporarily unavailable"
+	msgGroupsUnavailable   = "groups are temporarily unavailable"
 )
 
 // Fixed messages of the 503 log lines (Options.Logger).
@@ -90,6 +91,7 @@ const (
 	logBotsUnavailable     = "bot list unavailable"
 	logBotUnavailable      = "bot view unavailable"
 	logActivityUnavailable = "activity unavailable"
+	logGroupsUnavailable   = "group list unavailable"
 )
 
 // New returns a Server for opts. It panics when Store or Stats is nil. The server is not ready until
@@ -125,13 +127,7 @@ func New(opts Options) *Server {
 		statsCache: cache.New[stats.Document](cache.Options{
 			Clock: clk, TTL: statsTTL, MaxKeys: statsKeys,
 		}),
-		botsCache: cache.New[botListBody](cache.Options{
-			Clock: clk, TTL: botViewTTL, MaxKeys: botViewKeys,
-		}),
-		botCache: cache.New[botDetailBody](cache.Options{
-			Clock: clk, TTL: botViewTTL, MaxKeys: botViewKeys,
-		}),
-		activityCache: cache.New[activityBody](cache.Options{
+		viewCache: cache.New[any](cache.Options{
 			Clock: clk, TTL: botViewTTL, MaxKeys: botViewKeys,
 		}),
 	}
@@ -139,6 +135,7 @@ func New(opts Options) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/stats", s.handleStats)
 	mux.HandleFunc("/v1/bots", s.handleBots)
+	mux.HandleFunc("/v1/groups", s.handleGroups)
 	mux.HandleFunc("/v1/bots/{ip}", s.handleBot)
 	mux.HandleFunc("/v1/activity", s.handleActivity)
 	mux.HandleFunc("/healthz", s.handleHealthz)

@@ -23,15 +23,16 @@ func (s *Server) handleActivity(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := "activity?limit=" + strconv.Itoa(limit)
-	body, err := s.activityCache.Get(r.Context(), key, func(ctx context.Context) (activityBody, error) {
-		return s.fetchActivity(ctx, limit)
+	value, err := s.viewCache.Get(r.Context(), key, func(ctx context.Context) (any, error) {
+		body, err := s.fetchActivity(ctx, limit)
+		return body, err
 	})
 	if err != nil {
 		s.log.Error(logActivityUnavailable, "endpoint", "/v1/activity")
 		writeError(w, http.StatusServiceUnavailable, msgActivityUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, cacheBotView, body)
+	writeJSON(w, http.StatusOK, cacheBotView, value.(activityBody))
 }
 
 // fetchActivity reads the newest sessions. Suppressed addresses are left out by the store.

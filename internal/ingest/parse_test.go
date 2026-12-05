@@ -3,6 +3,7 @@ package ingest
 import (
 	"encoding/json"
 	"net/netip"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -268,6 +269,18 @@ func TestParseLineReadsProtocolVersionAsNumberOrString(t *testing.T) {
 				t.Errorf("protocol version = %v, want \"776\"", p.session.protocolVersion)
 			}
 		})
+	}
+}
+
+// TestParseLineStoresProtocolVersionAsDecimalString checks the storage form that the protocol filter
+// of the bot list compares with: the decimal string of the JSON number, as the telemetry contract states.
+func TestParseLineStoresProtocolVersionAsDecimalString(t *testing.T) {
+	for _, version := range []int{763, 767} {
+		p := mustParse(t, lanius(parseTime, EventHandshake, map[string]any{AttrProtocolVersion: version}))
+		want := strconv.Itoa(version)
+		if p.session.protocolVersion == nil || *p.session.protocolVersion != want {
+			t.Errorf("protocol version of %d = %v, want %q", version, p.session.protocolVersion, want)
+		}
 	}
 }
 

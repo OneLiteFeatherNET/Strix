@@ -38,6 +38,27 @@ type botDetailBody struct {
 	RecentSessions []sessionItem `json:"recentSessions"`
 }
 
+// groupItem is one group of GET /v1/groups. The network fields are filled for their grouping only.
+type groupItem struct {
+	Key             string  `json:"key"`
+	ASN             *int32  `json:"asn"`
+	ASOrg           *string `json:"asOrg"`
+	Country         *string `json:"country"`
+	ProtocolVersion *int32  `json:"protocolVersion"`
+	Bots            int     `json:"bots"`
+	Sessions        int     `json:"sessions"`
+	FirstSeen       string  `json:"firstSeen"`
+	LastSeen        string  `json:"lastSeen"`
+	MaxStage        *string `json:"maxStage"`
+}
+
+// groupsBody is the response of GET /v1/groups. It has no cursor: the list is bounded by limit.
+type groupsBody struct {
+	GeneratedAt string      `json:"generatedAt"`
+	By          string      `json:"by"`
+	Items       []groupItem `json:"items"`
+}
+
 // sessionFields are the keys that a session item and an activity item share.
 type sessionFields struct {
 	SessionID       string  `json:"sessionId"`
@@ -96,6 +117,22 @@ func newBotItem(b store.BotRow) botItem {
 		MaxStage:  stageName(b.MaxStage),
 		LastBrand: b.LastBrand,
 		Usernames: firstStrings(b.Usernames, maxListedUsernames),
+	}
+}
+
+// newGroupItem maps one group row to its API form.
+func newGroupItem(g store.GroupRow) groupItem {
+	return groupItem{
+		Key:             g.Key,
+		ASN:             g.ASN,
+		ASOrg:           g.ASOrg,
+		Country:         g.Country,
+		ProtocolVersion: g.ProtocolVersion,
+		Bots:            g.Bots,
+		Sessions:        g.Sessions,
+		FirstSeen:       formatTime(g.FirstSeen),
+		LastSeen:        formatTime(g.LastSeen),
+		MaxStage:        stageName(g.MaxStage),
 	}
 }
 
