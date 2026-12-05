@@ -112,3 +112,20 @@ THE ingester SHALL store text from bots as defined in the bot-profiles capabilit
 - **GIVEN** a line for a `login` command carries text
 - **WHEN** the line is stored
 - **THEN** the stored text is empty
+
+### Requirement: Events from suppressed addresses are skipped
+
+THE ingester SHALL NOT write any row for an address that is in `suppressed_ips`. Each batch SHALL check its addresses against that table inside its write transaction, under a shared table lock, so that a suppression committed during a batch is never undone by that batch.
+
+#### Scenario: Line from a suppressed address
+
+- **GIVEN** `203.0.113.7` is suppressed
+- **WHEN** Loki returns a handshake from that address
+- **THEN** no row is written for it
+- **AND** the skipped count for reason `suppressed` increases by one
+
+#### Scenario: Suppression during a batch
+
+- **GIVEN** a batch containing lines from `203.0.113.7` is being written
+- **WHEN** the operator suppresses `203.0.113.7` in the meantime
+- **THEN** either the batch is committed before the suppression and the operator's delete removes its rows, or the batch sees the suppression and writes nothing for it

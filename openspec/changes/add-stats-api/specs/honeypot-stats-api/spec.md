@@ -149,9 +149,30 @@ THE service SHALL return at most `limit` items per page, where `limit` is betwee
 - **WHEN** a client requests `/v1/bots?limit=500`
 - **THEN** the response status is 400
 
+### Requirement: Session items have one fixed shape
+
+THE service SHALL return every session as a session item with exactly these keys: `sessionId`, `startedAt`, `endedAt`, `durationMs`, `protocolVersion`, `intent`, `serverAddress`, `username`, `brand`, `stage` and `events`. Each event SHALL have exactly the keys `t`, `event`, `command`, `text`, `payloadKind` and `payloadSource`. Absent values SHALL be `null`, not omitted. `endedAt` and `durationMs` SHALL be `null` while the session has no disconnect record.
+
+#### Scenario: Session with disconnect
+
+- **GIVEN** a session that started at 11:58:00 and was disconnected at 11:58:04 with a duration of 4120 ms
+- **WHEN** the session is returned
+- **THEN** `endedAt` is `11:58:04` and `durationMs` is `4120`
+
+#### Scenario: Session without disconnect
+
+- **GIVEN** a session with no disconnect record yet
+- **WHEN** the session is returned
+- **THEN** `endedAt` and `durationMs` are `null`
+
+#### Scenario: Keys are exact
+
+- **WHEN** a session item is serialised
+- **THEN** its set of keys equals the set listed in this requirement, and no other key is present
+
 ### Requirement: Bot detail shows what a bot did and when
 
-THE service SHALL serve `GET /v1/bots/{ip}` with the bot's fields as in the bot list and `recentSessions`. `recentSessions` SHALL hold at most 20 sessions, newest first. Each session SHALL carry its start and end times, its stage, protocol version, intent, server address, username, brand and `events`. `events` SHALL hold at most 200 events in time order, each with `t`, `event`, `command`, `text` and `payloadKind`. WHEN a session has more events, `eventsTruncated` SHALL be `true`.
+THE service SHALL serve `GET /v1/bots/{ip}` with the bot's fields as in the bot list and `recentSessions`. `recentSessions` SHALL hold at most 20 session items, newest first. Each session item's `events` SHALL hold at most 200 events, the first 200 in time order.
 
 #### Scenario: Known bot
 
@@ -181,19 +202,48 @@ THE service SHALL serve `GET /v1/bots/{ip}` with the bot's fields as in the bot 
 - **WHEN** a client requests `/v1/bots/2001:DB8::0001` for a stored address `2001:db8::1`
 - **THEN** the response is the detail of `2001:db8::1`
 
-### Requirement: The activity feed lists the newest sessions
+### Requirement: The activity feed lists the newest sessions as activity items
 
-THE service SHALL serve `GET /v1/activity` with the newest sessions across all bots, newest first. `limit` SHALL be between 1 and 100 and default to 50. Each item SHALL carry `ip`, `country`, `asOrg`, `startedAt`, `stage`, `brand`, `username` and `serverAddress`.
+THE service SHALL serve `GET /v1/activity` with the newest sessions across all bots, newest first. `limit` SHALL be between 1 and 100 and default to 50. Each item SHALL be a session item without `events`, plus `ip`, `country`, `asn` and `asOrg` of the bot. Each item SHALL have exactly these keys.
 
 #### Scenario: Default feed
 
 - **WHEN** a client requests `/v1/activity`
 - **THEN** at most 50 items are returned, newest first
+- **AND** each item has the keys of a session item except `events`, plus `ip`, `country`, `asn` and `asOrg`
 
 #### Scenario: Limit above maximum
 
 - **WHEN** a client requests `/v1/activity?limit=101`
 - **THEN** the response status is 400
+
+### Requirement: Suppressed addresses are excluded from the public views
+
+THE service SHALL exclude every suppressed address (bot-profiles capability) from `GET /v1/bots`, `GET /v1/bots/{ip}`, `GET /v1/activity` and `totals.uniqueSources`. A request for a suppressed address SHALL return 404. THE service SHALL NOT filter the Mimir-derived `totals` and top lists per address, because the honeypot's metrics carry no address labels; those figures SHALL include suppressed traffic.
+
+#### Scenario: Suppressed bot leaves the list
+
+- **GIVEN** `203.0.113.7` was suppressed
+- **WHEN** a client requests `/v1/bots` after the bot-view cache has expired
+- **THEN** no item has `ip` `203.0.113.7`
+
+#### Scenario: Suppressed bot detail
+
+- **GIVEN** `203.0.113.7` was suppressed
+- **WHEN** a client requests `/v1/bots/203.0.113.7`
+- **THEN** the response status is 404
+
+#### Scenario: Unique sources exclude suppressed addresses
+
+- **GIVEN** `203.0.113.7` was the only address of a suppressed bot in the 7-day window
+- **WHEN** a client requests `range=7d` after the statistics cache has expired
+- **THEN** `totals.uniqueSources` does not count `203.0.113.7`
+
+#### Scenario: Mimir totals are not filtered per address
+
+- **GIVEN** `203.0.113.7` was suppressed after it sent handshakes
+- **WHEN** a client requests `range=7d`
+- **THEN** `totals.handshakes` is the Mimir value, which still includes those handshakes
 
 ### Requirement: Bot-supplied text is returned as plain strings
 

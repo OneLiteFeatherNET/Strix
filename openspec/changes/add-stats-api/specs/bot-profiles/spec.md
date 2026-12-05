@@ -90,13 +90,45 @@ THE service SHALL delete events and sessions that are more than 365 days old, an
 - **THEN** the bot profile is kept
 - **AND** its `firstSeen` is the start of its earliest retained session
 
-### Requirement: One address can be removed completely
+### Requirement: Session end and duration come from the disconnect record
 
-THE operator SHALL be able to remove all stored rows of one address with one documented procedure. After removal, the address SHALL NOT appear in any bot endpoint.
+THE service SHALL set a session's `endedAt` to the time of its disconnect record and its `durationMs` to the duration that Lanius reports in that record. A session without a disconnect record SHALL keep both values `null`.
 
-#### Scenario: Removal request
+#### Scenario: Disconnect received
+
+- **GIVEN** a session with a handshake at 11:58:00 and a disconnect at 11:58:04 reporting 4120 ms
+- **WHEN** the session is stored
+- **THEN** `endedAt` is 11:58:04 and `durationMs` is 4120
+
+### Requirement: An operator can suppress an address, which removes it and keeps it out
+
+THE operator SHALL be able to suppress one address with the command `strix suppress <ip> --reason <text>`. The reason SHALL be 1 to 200 characters. In one transaction, THE service SHALL store the address in `suppressed_ips`, delete all events, sessions and the bot row of that address, and report only the number of deleted rows. Running the command again for the same address SHALL change nothing. THE service SHALL NOT offer any public endpoint that adds, removes or lists suppressed addresses.
+
+#### Scenario: Suppression removes stored data
 
 - **GIVEN** a bot at `203.0.113.7` with stored sessions and events
-- **WHEN** the removal procedure is run for that address
+- **WHEN** the operator suppresses `203.0.113.7` with a reason
 - **THEN** no event, session or bot row for that address remains
 - **AND** `/v1/bots/203.0.113.7` answers 404
+
+#### Scenario: Suppression is repeatable
+
+- **GIVEN** `203.0.113.7` is already suppressed
+- **WHEN** the operator runs the command again
+- **THEN** the store is unchanged and the command succeeds
+
+#### Scenario: Reason is required
+
+- **WHEN** the operator runs the command without a reason, or with an empty one
+- **THEN** the command fails and nothing is deleted
+
+#### Scenario: Invalid address
+
+- **WHEN** the operator runs the command with `203.0.113`
+- **THEN** the command fails and nothing is deleted
+
+#### Scenario: No public route
+
+- **WHEN** a client requests a suppression path on the public API
+- **THEN** the response status is 404
+

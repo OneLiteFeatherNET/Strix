@@ -10,6 +10,7 @@ BLUF: this change adds **Strix**, a Go service that reads the honeypot's metrics
 
 - **New repository Strix** (Go). One HTTP service with public read endpoints for statistics, bots, bot detail and the activity feed, plus health endpoints for the cluster.
 - **Ingestion:** Strix polls Loki for the honeypot's event records every 30 seconds, from a cursor persisted in PostgreSQL. Events, sessions and bot profiles are written idempotently. Only one replica ingests at a time.
+- **Removal:** an operator suppresses an address with `strix suppress <ip> --reason <text>`. The address's stored rows are deleted, it is excluded from the public bot views, and later events from it are skipped. There is no public removal endpoint.
 - **Durable store:** PostgreSQL, provisioned as a CloudNativePG cluster by `add-minecraft-honeypot`. Loki keeps seven days of events; the database keeps 365 days of per-bot data and deletes older rows daily.
 - **Statistics:** totals, a time series and five top lists, as before, from Mimir. `uniqueSources` now comes from PostgreSQL for all three ranges, so 30 days no longer reports `null`.
 - **Bot views:** `/v1/bots` with sorting, filters and keyset pagination; `/v1/bots/{ip}` with the last 20 sessions and their events; `/v1/activity` with the newest sessions across all bots.
@@ -37,7 +38,7 @@ BLUF: this change adds **Strix**, a Go service that reads the honeypot's metrics
 - **Repository:** new `Strix` repository. No existing repository changes here.
 - **Deployment:** out of scope here. The Kubernetes-FLUX change `add-minecraft-honeypot` deploys the service, the CloudNativePG cluster that holds the database, the database credentials as a secret, and the public route. The route publishes `/v1/stats`, `/v1/bots` and `/v1/activity` only. `/healthz` and `/readyz` stay inside the cluster.
 - **Consumers:** the website pages of change `add-threat-landscape-page` in `launchpad`: overview with the activity feed, bot list, and bot detail.
-- **Data protection:** the per-bot views publish the source addresses of bots, with network (ASN), organisation and country. Processing rests on legitimate interest (Art. 6(1)(f) GDPR, IT security research); the assessment is documented alongside the website's privacy notice. Events, sessions and bot profiles are kept 365 days and then deleted. Removal requests are handled by deleting all rows of one address and answered through the contact in the privacy notice. Passwords are never stored: Lanius logs only the command name for login commands, and the ingester drops any text on those commands as well. Usernames and text typed by bots are stored truncated and returned as plain strings. They may name real accounts of third parties, which is why removal covers them too.
+- **Data protection:** the per-bot views publish the source addresses of bots, with network (ASN), organisation and country. Processing rests on legitimate interest (Art. 6(1)(f) GDPR, IT security research); the assessment is documented alongside the website's privacy notice. Events, sessions and bot profiles are kept 365 days and then deleted. Removal requests are handled by suppression: the operator deletes the rows of one address and records it so that it is never written again. Requests are answered through the contact in the privacy notice. Suppression does not reach the Mimir counters, which carry no addresses. Passwords are never stored: Lanius logs only the command name for login commands, and the ingester drops any text on those commands as well. Usernames and text typed by bots are stored truncated and returned as plain strings. They may name real accounts of third parties, which is why removal covers them too.
 
 ## Out of scope
 
@@ -45,7 +46,7 @@ BLUF: this change adds **Strix**, a Go service that reads the honeypot's metrics
 - Authentication for the public endpoints. The data is public by design.
 - Aggregated statistics beyond 30 days, and per-bot data beyond 365 days.
 - Real-time updates. Ingestion lags by about one minute, and the bot views are cached for 60 seconds.
-- A self-service removal endpoint. Removal is a manual operator procedure.
+- A public removal endpoint. Suppression is an operator action.
 - The honeypot itself (`add-honeypot-server`), the deployment (`add-minecraft-honeypot`) and the website pages (`add-threat-landscape-page`).
 
 ## Dependencies
@@ -57,3 +58,4 @@ BLUF: this change adds **Strix**, a Go service that reads the honeypot's metrics
 ## Open questions
 
 - Does the legitimate-interest assessment cover publishing chat and command text that bots sent, not only their addresses? The privacy notice depends on the answer.
+- Should statistics totals and top lists be filtered for suppressed addresses? Mimir counters carry no address labels, so this needs derivation from PostgreSQL (design, Open Questions 6).

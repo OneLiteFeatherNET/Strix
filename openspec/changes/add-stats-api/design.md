@@ -89,7 +89,7 @@ Query parameters (anything else is ignored; a repeated parameter returns `400`):
 
 ### Bot detail: `GET /v1/bots/{ip}`
 
-The `ip` is parsed as an address and returned in canonical form. A zone suffix, a port or any other text returns `400`. An address that is not known returns `404`.
+The `ip` is parsed as an address and returned in canonical form. A zone suffix, a port or any other text returns `400`. An address that is not known, or that is suppressed (decision 11), returns `404`.
 
 ```json
 {
@@ -97,21 +97,55 @@ The `ip` is parsed as an address and returned in canonical form. A zone suffix, 
   "ip": "203.0.113.7", "asn": 64500, "asOrg": "Example Hosting", "country": "DE",
   "firstSeen": "2026-12-01T08:12:00Z", "lastSeen": "2026-12-05T11:58:00Z",
   "sessions": 12, "maxStage": "login", "lastBrand": "vanilla", "usernames": ["steve", "alex"],
-  "recentSessions": [
-    { "startedAt": "2026-12-05T11:58:00Z", "endedAt": "2026-12-05T11:58:04Z", "stage": "login",
-      "protocolVersion": "774", "intent": "login", "serverAddress": "play.example.net",
-      "username": "steve", "brand": "vanilla", "eventsTruncated": false,
-      "events": [ { "t": "2026-12-05T11:58:01Z", "event": "login", "command": null,
-                    "text": null, "payloadKind": null } ] }
+  "recentSessions": [ { "...": "session item, see below" } ]
+}
+```
+
+`recentSessions` holds at most 20 session items, newest first. Each session item holds at most 200 events, the first 200 in time order.
+
+### Session item
+
+The session item is used in bot detail (`recentSessions`) and, without `events` and with the bot fields added, in the activity feed. Key names are exact and camelCase. Absent values are `null`, never omitted. `endedAt` and `durationMs` are `null` while a session has no `disconnect` record.
+
+```json
+{
+  "sessionId": "9f1c2e4a-6b7d-4c1e-8a2b-3d4e5f607182",
+  "startedAt": "2026-12-05T11:58:00Z",
+  "endedAt": "2026-12-05T11:58:04Z",
+  "durationMs": 4120,
+  "protocolVersion": "774",
+  "intent": "login",
+  "serverAddress": "play.example.net",
+  "username": "steve",
+  "brand": "vanilla",
+  "stage": "login",
+  "events": [
+    { "t": "2026-12-05T11:58:01Z", "event": "login", "command": "login", "text": null,
+      "payloadKind": null, "payloadSource": null }
   ]
 }
 ```
 
-`recentSessions` holds at most 20 sessions, newest first. Each session holds at most 200 events in time order; `eventsTruncated` is `true` when more exist. `text` is `null` for login, `l`, `register` and `reg` commands, because only the command name is ever stored for them.
+Each event in `events` has exactly the keys `t`, `event`, `command`, `text`, `payloadKind` and `payloadSource`.
 
 ### Activity feed: `GET /v1/activity`
 
-`limit` is 1 to 100, default 50. The response lists the newest sessions across all bots, newest first, each with `ip`, `country`, `asOrg`, `startedAt`, `stage`, `brand`, `username` and `serverAddress`. It has the same `generatedAt` and `items` envelope as the bot list.
+`limit` is 1 to 100, default 50. The response lists the newest sessions across all bots, newest first. Each item is a session item without `events`, plus the bot's `ip`, `country`, `asn` and `asOrg`:
+
+```json
+{
+  "generatedAt": "2026-12-05T12:00:00Z",
+  "items": [
+    { "sessionId": "9f1c2e4a-6b7d-4c1e-8a2b-3d4e5f607182",
+      "startedAt": "2026-12-05T11:58:00Z", "endedAt": "2026-12-05T11:58:04Z", "durationMs": 4120,
+      "protocolVersion": "774", "intent": "login", "serverAddress": "play.example.net",
+      "username": "steve", "brand": "vanilla", "stage": "login",
+      "ip": "203.0.113.7", "country": "DE", "asn": 64500, "asOrg": "Example Hosting" }
+  ]
+}
+```
+
+Suppressed addresses are not listed (decision 11).
 
 ### Common rules
 
@@ -144,6 +178,7 @@ CREATE TABLE sessions (
   ip               inet NOT NULL REFERENCES bots (ip),
   started_at       timestamptz NOT NULL,
   ended_at         timestamptz,
+  duration_ms      integer,           -- from the disconnect record
   protocol_version text,
   intent           text,
   server_address   text,
@@ -170,6 +205,12 @@ CREATE TABLE ingest_cursor (
   position   timestamptz NOT NULL,    -- microsecond precision; the overlap covers rounding
   updated_at timestamptz NOT NULL
 );
+
+CREATE TABLE suppressed_ips (
+  ip         inet PRIMARY KEY,
+  reason     text NOT NULL,           -- 1 to 200 characters, set by the operator
+  created_at timestamptz NOT NULL DEFAULT now()
+);
 ```
 
 `bots.country` is upper case. `bots.sessions`, `bots.max_stage`, `bots.last_brand` and `bots.usernames` are derived from `sessions` (decision 8, step 5).
@@ -195,7 +236,7 @@ CREATE INDEX events_ts_idx           ON events (ts);
 
 ### Query plans
 
-The plans below are the intended shapes. They are checked with `EXPLAIN (ANALYZE, BUFFERS)` on staging data before the release (tasks 10.5).
+Every bot query and the activity feed exclude suppressed addresses with an anti-join on `suppressed_ips`, whose primary key is `ip`. The plans below are the intended shapes. They are checked with `EXPLAIN (ANALYZE, BUFFERS)` on staging data before the release (tasks 10.5).
 
 | Endpoint or job | Query shape | Index | Expected plan |
 |---|---|---|---|
@@ -287,7 +328,7 @@ Notes:
 - **B. A LogQL query, best effort, `null` for 30 days.** Fragile, and it cannot answer the 30-day range.
 - **C. Drop the field.** Simplest, but the figure is the most intuitive one for the website.
 
-**Decision:** A. `uniqueSources` is `count(DISTINCT ip)` over handshake events with `ts` in the range (query in the Query plans table). If that query fails, the field is `null` and the other figures are served.
+**Decision:** A. `uniqueSources` is `count(DISTINCT ip)` over handshake events with `ts` in the range (query in the Query plans table), excluding suppressed addresses (decision 11). If that query fails, the field is `null` and the other figures are served.
 
 **Consequences:** no LogQL query counts addresses. The website renders `null` as "not available", not as zero.
 
@@ -342,13 +383,13 @@ Notes:
 1. **Query.** `GET {STRIX_LOKI_URL}/loki/api/v1/query_range` with `query={job="<STRIX_JOB>"}`, `direction=forward`, `start` = cursor, `end` = now minus 10 seconds, and `limit=5000`. Pages advance `start` past the last returned line.
 2. **Overlap.** Alloy batches and retries, so lines can reach Loki slightly out of order. The next cursor is the newest timestamp read minus 60 seconds. Lines read twice are dropped by the dedup key.
 3. **Dedup key.** `sha256` over the nanosecond timestamp, the session identifier, the event name and the attributes in canonical form (sorted keys). It is stored as `events.dedup_key`, which is unique.
-4. **Atomic progress.** Sessions, events, derived bot rows and the new cursor are written in one transaction. A failed write leaves the cursor where it was, so the next cycle reads the same lines again.
+4. **Atomic progress.** Sessions, events, derived bot rows and the new cursor are written in one transaction. The transaction begins with `LOCK TABLE suppressed_ips IN SHARE MODE`, so a suppression that commits concurrently either precedes the batch (its lines are skipped) or follows it (the operator command deletes the rows the batch wrote). A failed write leaves the cursor where it was, so the next cycle reads the same lines again.
 5. **Derived bot rows.** For each address touched by the batch, the `bots` row is recomputed from `sessions` in the same transaction: first and last seen, session count, furthest stage, last brand and the 20 most recent distinct usernames. Recomputation is idempotent, and it stays correct after retention deletes old sessions.
-6. **Stage.** A session's `stage` is the furthest step: `ping` for a status handshake; `login` for a login handshake or a login-type command; `chat_or_command` for chat or a command; `payload` for a payload detection. It only moves forward (`GREATEST` on upsert). `ended_at` is set from the `disconnect` record.
+6. **Stage.** A session's `stage` is the furthest step: `ping` for a status handshake; `login` for a login handshake or a login-type command; `chat_or_command` for chat or a command; `payload` for a payload detection. It only moves forward (`GREATEST` on upsert). `ended_at` and `duration_ms` are set from the `disconnect` record.
 7. **Single ingester.** The ingester takes a PostgreSQL advisory lock with a fixed key on its dedicated connection (`pg_try_advisory_lock`). A replica without the lock serves the API and tries again on the next cycle. The lock ends with the connection, so a crashed leader hands over automatically.
 8. **Outages.** If Loki is unreachable, the cursor stays, and retries back off up to five minutes. If PostgreSQL is unreachable, the transaction fails and the cursor stays. Lines are not lost while Loki still holds them: seven days. An outage longer than that loses the events that Loki has already dropped; the ingester logs at error level once the cursor is more than one hour behind.
 9. **Bounded batches.** At most 5000 lines per request and 20 requests per cycle. If the cap is reached, the next cycle starts immediately instead of waiting 30 seconds.
-10. **Validation.** A line whose `lanius.event` is unknown is skipped. A `client.address` that does not parse as an address is skipped. `lanius.text` is cut to 256 characters and NUL bytes are removed. For login, `l`, `register` and `reg` commands the text is dropped, even if one arrives.
+10. **Validation.** A line whose `lanius.event` is unknown is skipped. A `client.address` that does not parse as an address is skipped. `lanius.text` is cut to 256 characters and NUL bytes are removed. For login, `l`, `register` and `reg` commands the text is dropped, even if one arrives. Lines from a suppressed address are skipped (decision 11).
 
 **Consequences:** the lag is at most about 10 seconds plus the 30-second interval plus processing time. The overlap and the dedup key make re-reads safe. The Loki selector and the JSON field names are still provisional until the synthetic check of Kubernetes-FLUX task 1.3 (Open Questions).
 
@@ -374,6 +415,20 @@ Notes:
 
 **Consequences:** a bot first seen 400 days ago and seen again yesterday keeps its row, with `firstSeen` showing the first retained session. This is stated in the website's privacy notice.
 
+### 11. Removal by suppression
+
+**Context and problem:** a person whose address or account name appears in a bot profile can ask for removal. The website has no login and no write path, so removal must be an operator action with a durable record that keeps the address out.
+
+**Options:**
+
+- **A. A `suppressed_ips` table, written by an operator command, with no public endpoint.** Chosen.
+- **B. A public removal form.** Anyone could remove any address, and the website would need a write path and an abuse process.
+- **C. Delete the rows once, without a record.** The next batch from Loki would write them back.
+
+**Decision:** A. The operator runs `strix suppress <ip> --reason <text>`, using `STRIX_DATABASE_URL`. In one transaction the command inserts the address into `suppressed_ips` (idempotent), and deletes its events, sessions and bot row. From then on the ingester skips every line from that address (decision 8, step 4), and every bot view excludes it. The reason is required, 1 to 200 characters, and is stored but never published.
+
+**Consequences:** the bot views and `uniqueSources` drop a suppressed address within the cache lifetime (60 seconds for bot views, five minutes for statistics). The Mimir counters cannot be filtered per address, because the telemetry contract forbids address labels. Statistics totals and top lists therefore still include suppressed traffic (Open Questions).
+
 ## Configuration
 
 Environment variables only:
@@ -392,13 +447,15 @@ An invalid value stops the start with a message that names the variable.
 
 - Probes: `GET /healthz` answers while the process runs. `GET /readyz` answers once the configuration is valid, the migrations have run and the handlers are wired.
 - Logs: structured JSON through `log/slog`. No access log with client addresses. Ingestion logs counts per cycle, the cursor age, and the number of skipped lines by reason, never line content. Backend failures are logged with the name of the figure or step that failed.
+- Operator command: `strix suppress <ip> --reason <text>` runs as a one-off process with `STRIX_DATABASE_URL` (decision 11). Running the binary without a subcommand starts the service. The command prints the number of deleted rows and never the reason.
 - Shutdown: a termination signal stops the ingester and the retention job, releases the advisory lock, lets in-flight requests finish within ten seconds, and closes the pool.
 
 ## Risks / Trade-offs
 
-- **Public IP addresses.** The bot views publish the addresses of the honeypot's visitors, with network, organisation and country. Some of those addresses belong to private people, for example home devices or residential proxies. Mitigations: legitimate-interest assessment documented beside the privacy notice; 365-day retention; removal by deleting all rows of one address (bot-profiles spec); no search engine indexing of per-address pages (launchpad detail pages are `noindex`).
+- **Public IP addresses.** The bot views publish the addresses of the honeypot's visitors, with network, organisation and country. Some of those addresses belong to private people, for example home devices or residential proxies. Mitigations: legitimate-interest assessment documented beside the privacy notice; 365-day retention; removal by suppression (decision 11), which deletes the rows and keeps the address out; no search engine indexing of per-address pages (launchpad detail pages are `noindex`).
 - **Bot-supplied text.** Usernames, chat and commands are typed by bots and can name real accounts of third parties. Mitigations: stored truncated to 256 characters with NUL bytes removed; returned as JSON strings; launchpad renders them as escaped plain text, never as links; no password is ever stored, and text for login commands is dropped at ingestion as well as at Lanius.
 - **Stale or missing data.** A Mimir, Loki or PostgreSQL outage shows the last good answer, which may be hours old. `generatedAt` is in every document, and the website shows its age. An outage longer than Loki's seven days loses the events Loki has dropped; an error log is written once the cursor is more than one hour behind.
+- **Suppressed traffic in statistics.** Mimir counters have no address labels, so suppression cannot remove a suppressed address from `totals` and the top lists. Only the per-bot views and `uniqueSources` drop it. This is a known gap, listed in Open Questions.
 - **Query drift.** A rename of a metric or a label in Lanius silently changes a figure to zero. Mitigations: golden tests of the query strings (task 4.1), and the live check of Kubernetes-FLUX.
 - **Load on bot endpoints.** The list accepts filters and cursors. Mitigations: `limit` of at most 100; keyset pagination; a 60-second cache with at most 256 keys; the `q` filter is capped at 64 characters.
 - **Schema or migration failure.** A failed migration keeps readiness at `503`, so the rollout stops instead of serving an unmigrated schema.
@@ -421,4 +478,5 @@ An invalid value stops the start with a message that names the variable.
 2. The Loki selector and the JSON field names. The contract says `job="lanius"`, and the Loki stream may need a log hint, which would be a separate change `add-lanius-log-labels` in Kubernetes-FLUX (scope `observability`). The synthetic check (Kubernetes-FLUX task 1.3) decides which one is used. Ingestion and the golden tests follow its result.
 3. Public hostname: `api-lanius.onelitefeather.net` (the `api-<product>` pattern used by `menura`) or a name that does not expose the product.
 4. Rate limiting of the public paths at the Cloudflare edge. Recommended; decided in Kubernetes-FLUX.
-5. Removal requests: who processes them, and through which contact in the privacy notice. The procedure is the row deletion in the bot-profiles spec; the channel is open.
+5. Removal requests: who processes them and through which contact in the privacy notice. The technical step is suppression (decision 11); the channel is open.
+6. Statistics totals and top lists include suppressed traffic, because Mimir counters carry no address. Accept that, or derive those figures from PostgreSQL, which is a larger change of decision 2.

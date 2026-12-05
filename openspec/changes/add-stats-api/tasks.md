@@ -60,7 +60,7 @@ All tests inject a fake clock and use channels to control the fake backend. No t
 ## 5. Database schema and migrations (red, green)
 
 - [ ] 5.1 Red (integration): the migration runner applies the embedded migrations to an empty PostgreSQL; a second run changes nothing; two runners started at the same time apply each migration exactly once (advisory transaction lock); a database holding a version the binary does not know is refused.
-- [ ] 5.2 Green: `internal/store/migrate` with `embed`, the `schema_migrations` table and the advisory transaction lock; migration `0001_init.sql` with the tables, indexes and `ingest_cursor` of `design.md`, section "Database".
+- [ ] 5.2 Green: `internal/store/migrate` with `embed`, the `schema_migrations` table and the advisory transaction lock; migration `0001_init.sql` with the tables, indexes and `ingest_cursor` and `suppressed_ips` of `design.md`, section "Database". `sessions` has `duration_ms`.
 - [ ] 5.3 Red (integration): every index listed in `design.md` exists after migration (checked through `pg_indexes`), and the unique constraint on `events.dedup_key` rejects a second row with the same key.
 - [ ] 5.4 Green: any missing index or constraint from 5.3.
 
@@ -70,6 +70,8 @@ All tests inject a fake clock and use channels to control the fake backend. No t
 - [ ] 6.2 Green: an in-memory implementation in `internal/store/storetest`, used by unit tests, and the PostgreSQL implementation with `pgx/v5` and `pgxpool`, used by integration tests and the service.
 - [ ] 6.3 Red (integration): keyset pagination of the bot list returns each bot exactly once across pages when several bots share the same `lastSeen` (ties broken by address).
 - [ ] 6.4 Green: the keyset queries and the tie-breaker.
+- [ ] 6.5 Red: the `Suppress` operation (one transaction) stores the address in `suppressed_ips` once, deletes its events, sessions and bot row, and leaves other bots untouched; a second call changes nothing. The bot list, bot detail and activity feed exclude suppressed addresses (anti-join on `suppressed_ips`); the contract suite runs these cases against both implementations.
+- [ ] 6.6 Green: the suppression operation and the anti-join in the queries.
 
 ## 7. Bot ingestion (red, green)
 
@@ -86,6 +88,8 @@ Unit tests use the in-memory store, an `httptest.Server` as the fake Loki, and a
 - [ ] 7.9 Red (integration): two ingesters against one PostgreSQL: exactly one holds the advisory lock; when its connection is closed, the other takes over and continues from the stored cursor without duplicates.
 - [ ] 7.10 Red (integration): after a batch, the derived bot row (`first_seen`, `last_seen`, `sessions`, `max_stage`, `last_brand`, and the 20 most recent distinct usernames) equals the values recomputed from its sessions.
 - [ ] 7.11 Green: the ingester: the polling loop, mapping, dedup, cursor, backoff, batch caps, derived rows and the leader lock.
+- [ ] 7.12 Red: a `disconnect` line sets `ended_at` and `duration_ms` of its session from the record; a session without one keeps both `NULL`. A line from an address in `suppressed_ips` writes no row and increments the skipped count for reason `suppressed`. (Integration) a suppression committed while a batch is being written: the batch's `LOCK TABLE ... IN SHARE MODE` makes either the batch lines skipped or the operator's delete remove the rows the batch wrote.
+- [ ] 7.13 Green: the `disconnect` handling and the suppression check inside the write transaction.
 
 ## 8. Retention (red, green)
 
@@ -103,11 +107,13 @@ Unit tests use the in-memory store, an `httptest.Server` as the fake Loki, and a
 - [ ] 9.5 Red: `GET /healthz` returns `200`; `GET /readyz` returns `503` before the configuration, the migrations and the handler are wired, and `200` afterwards; neither is published by the public Ingress (checked in Kubernetes-FLUX).
 - [ ] 9.6 Red: `GET /v1/bots` defaults to `sort=last_seen` and `limit=50`. An unknown `sort`, `stage` or `country` value, a `country` that is not two letters, a `limit` outside 1 to 100, a `q` longer than 64 characters, a malformed cursor and a repeated parameter each return `400` with a JSON error body.
 - [ ] 9.7 Red: `nextCursor` is present when more bots exist and `null` on the last page; following the cursor returns the next items without repeats or gaps (fake store, including a new session between two requests).
-- [ ] 9.8 Red: `GET /v1/bots/{ip}` returns at most 20 sessions newest first and at most 200 events per session in time order, with `eventsTruncated` set when events were cut; a valid non-canonical address is served in canonical form; an address with a zone suffix or any non-IP text returns `400`; an unknown address returns `404` with `Cache-Control: no-store`.
-- [ ] 9.9 Red: `GET /v1/activity` returns the newest sessions first, `limit` defaults to 50, and `limit` above 100 returns `400`.
-- [ ] 9.10 Red: a schema test per endpoint (bot list, bot detail, activity) compares the JSON keys with the contract in `design.md`, so that no field outside the contract appears.
+- [ ] 9.8 Red: `GET /v1/bots/{ip}` returns `recentSessions` as session items, at most 20, newest first, each with at most 200 events in time order; a valid non-canonical address is served in canonical form; an address with a zone suffix or any non-IP text returns `400`; an unknown address returns `404` with `Cache-Control: no-store`.
+- [ ] 9.9 Red: `GET /v1/activity` returns the newest sessions first as activity items (session item without `events`, plus `ip`, `country`, `asn`, `asOrg`), `limit` defaults to 50, and `limit` above 100 returns `400`.
+- [ ] 9.10 Red: a schema test per endpoint (bot list, bot detail, session items, activity items) compares the JSON keys with the exact key sets in `design.md` and the honeypot-stats-api spec, so that no key is missing or added.
 - [ ] 9.11 Red: a password-bearing login command returns `command` `login` and `text` `null`, and the password appears nowhere in the response.
 - [ ] 9.12 Green: the handlers, the routing with `net/http` patterns, the parameter validation and the header rules.
+- [ ] 9.13 Red: a suppressed address is absent from the bot list and the activity feed, returns `404` on the bot detail, and is not counted in `totals.uniqueSources`; `totals` from Mimir are not changed by suppression.
+- [ ] 9.14 Green: the exclusion in the handlers and the statistics mapper, and the session item and activity item builders.
 
 ## 10. Application wiring, shutdown and live checks (red, green)
 
@@ -116,7 +122,9 @@ Unit tests use the in-memory store, an `httptest.Server` as the fake Loki, and a
 - [ ] 10.3 Red: a termination signal (sent through the context, not the OS) stops the server, the ingester and the retention job, lets an in-flight request finish, releases the leader lock and closes the pool, all within the ten-second limit.
 - [ ] 10.4 Red: a log-capture test asserts that a request from a known address leaves no trace of that address in the log, and that ingestion logs contain counts only, never line content.
 - [ ] 10.5 Verification (live, not a unit test): on staging data, `EXPLAIN (ANALYZE, BUFFERS)` of the bot list (each sort), bot detail, activity feed, the `uniqueSources` count and the retention deletes uses the indexes listed in `design.md`, section "Query plans". The plans are recorded in the code pull request.
-- [ ] 10.6 Green: `cmd/strix/main.go` with `log/slog` JSON logging, migrations at start-up before readiness, the ingester and retention goroutines, and graceful shutdown.
+- [ ] 10.6 Red: `strix suppress <ip> --reason <text>` rejects a non-canonical or invalid address, a missing or empty reason and a reason longer than 200 characters, each without changing the store; a valid call stores the suppression, deletes the rows of that address and prints only the counts; running it twice changes nothing.
+- [ ] 10.7 Green: the `suppress` subcommand, dispatched before the server starts, using `STRIX_DATABASE_URL`.
+- [ ] 10.8 Green: `cmd/strix/main.go` with `log/slog` JSON logging, migrations at start-up before readiness, the ingester and retention goroutines, and graceful shutdown.
 
 ## 11. Image and pipelines
 
