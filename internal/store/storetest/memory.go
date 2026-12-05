@@ -1,0 +1,652 @@
+// Package storetest provides Memory, an in-memory store.Store for unit tests, and RunContract, the
+// contract suite that every store implementation must pass.
+package storetest
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/OneLiteFeatherNET/Strix/internal/ingest"
+	"github.com/OneLiteFeatherNET/Strix/internal/store"
+)
+
+// maxUsernames is the number of distinct usernames kept per bot (bot-profiles spec).
+const maxUsernames = 20
+
+// Memory is an in-memory store.Store. It is safe for concurrent use. It keeps everything in process
+// memory and is meant for tests. Create it with NewMemory.
+type Memory struct {
+	mu sync.Mutex
+
+	cursor    time.Time
+	hasCursor bool
+
+	sessions   map[string]*sessionRow
+	events     []storedEvent // insertion order
+	dedup      map[string]struct{}
+	bots       map[netip.Addr]store.BotRow
+	suppressed map[netip.Addr]string // address to reason; the reason is kept and never returned
+}
+
+// sessionRow is a stored session. Its view never carries events.
+type sessionRow struct {
+	ip   netip.Addr
+	view store.SessionView
+}
+
+// storedEvent is a stored event with the session and address it belongs to.
+type storedEvent struct {
+	sessionID string
+	ip        netip.Addr
+	dedupKey  string
+	view      store.EventView
+}
+
+var _ store.Store = (*Memory)(nil)
+
+// NewMemory returns an empty store.
+func NewMemory() *Memory {
+	return &Memory{
+		sessions:   make(map[string]*sessionRow),
+		dedup:      make(map[string]struct{}),
+		bots:       make(map[netip.Addr]store.BotRow),
+		suppressed: make(map[netip.Addr]string),
+	}
+}
+
+// Cursor returns the stored ingestion position. ok is false before the first non-zero cursor.
+func (m *Memory) Cursor(_ context.Context) (time.Time, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cursor, m.hasCursor, nil
+}
+
+// WriteBatch applies a batch in one critical section. It drops suppressed addresses, merges the
+// sessions, inserts the events that are new by dedup key, recomputes the touched bot rows and moves
+// the cursor forward. A batch with an event whose session is unknown is rejected before any change.
+func (m *Memory) WriteBatch(_ context.Context, b store.Batch) (store.WriteResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var res store.WriteResult
+
+	sessions := make([]store.SessionUpdate, 0, len(b.Sessions))
+	batchSessions := make(map[string]struct{}, len(b.Sessions))
+	for _, su := range b.Sessions {
+		if m.isSuppressed(su.IP) {
+			continue
+		}
+		sessions = append(sessions, su)
+		batchSessions[su.SessionID] = struct{}{}
+	}
+	events := make([]store.Event, 0, len(b.Events))
+	for _, ev := range b.Events {
+		if m.isSuppressed(ev.IP) {
+			res.SkippedSuppressed++
+			continue
+		}
+		events = append(events, ev)
+	}
+
+	// An event needs its session, as the foreign key does in PostgreSQL. Checked before any write.
+	for _, ev := range events {
+		_, inBatch := batchSessions[ev.SessionID]
+		_, stored := m.sessions[ev.SessionID]
+		if !inBatch && !stored {
+			return store.WriteResult{}, fmt.Errorf("storetest: event references unknown session %s", ev.SessionID)
+		}
+	}
+
+	touched := make(map[netip.Addr]struct{})
+	for _, su := range sessions {
+		touched[m.upsertSession(su)] = struct{}{}
+	}
+
+	for _, ev := range events {
+		key := string(ev.DedupKey)
+		if _, dup := m.dedup[key]; dup {
+			continue
+		}
+		m.dedup[key] = struct{}{}
+		m.events = append(m.events, storedEvent{
+			sessionID: ev.SessionID,
+			ip:        ev.IP,
+			dedupKey:  key,
+			view: store.EventView{
+				Time:          microsecond(ev.Time),
+				Kind:          ev.Kind,
+				Command:       copyPtr(ev.Command),
+				Text:          copyPtr(ev.Text),
+				PayloadKind:   copyPtr(ev.PayloadKind),
+				PayloadSource: copyPtr(ev.PayloadSource),
+			},
+		})
+		res.Inserted++
+	}
+
+	for ip := range touched {
+		m.refreshBot(ip)
+		if g, ok := b.Geo[ip]; ok {
+			m.applyGeo(ip, g)
+		}
+	}
+
+	if !b.Cursor.IsZero() {
+		if c := microsecond(b.Cursor); !m.hasCursor || c.After(m.cursor) {
+			m.cursor, m.hasCursor = c, true
+		}
+	}
+	return res, nil
+}
+
+// ListBots returns up to f.Limit bots with at least one session, in the order of f.Sort, after the
+// keyset position when one is given.
+func (m *Memory) ListBots(_ context.Context, f store.BotFilter) ([]store.BotRow, error) {
+	if err := checkSortKey(f.Sort); err != nil {
+		return nil, err
+	}
+	if f.Limit < 0 {
+		return nil, fmt.Errorf("storetest: negative limit %d", f.Limit)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var position *store.BotRow
+	if f.After != nil {
+		pos := store.BotRow{IP: f.After.IP}
+		switch f.Sort {
+		case store.SortLastSeen:
+			pos.LastSeen = microsecond(f.After.Time)
+		case store.SortFirstSeen:
+			pos.FirstSeen = microsecond(f.After.Time)
+		case store.SortSessions:
+			pos.Sessions = f.After.Count
+		}
+		position = &pos
+	}
+
+	rows := make([]store.BotRow, 0)
+	for ip, bot := range m.bots {
+		if m.isSuppressed(ip) {
+			continue
+		}
+		if f.Stage != store.StageNone && bot.MaxStage != f.Stage {
+			continue
+		}
+		if f.Country != "" && (bot.Country == nil || *bot.Country != f.Country) {
+			continue
+		}
+		if f.Query != "" && !matchesQuery(bot, f.Query) {
+			continue
+		}
+		if position != nil && order(*position, bot, f.Sort) >= 0 {
+			continue
+		}
+		rows = append(rows, bot)
+	}
+	slices.SortFunc(rows, func(a, b store.BotRow) int { return order(a, b, f.Sort) })
+	if len(rows) > f.Limit {
+		rows = rows[:f.Limit]
+	}
+	for i := range rows {
+		rows[i] = cloneBot(rows[i])
+	}
+	return rows, nil
+}
+
+// BotDetail returns one bot with its newest sessions, each with its earliest events. ok is false
+// for an unknown or suppressed address.
+func (m *Memory) BotDetail(_ context.Context, ip netip.Addr, sessionLimit, eventLimit int) (store.BotDetail, bool, error) {
+	if sessionLimit < 0 || eventLimit < 0 {
+		return store.BotDetail{}, false, fmt.Errorf("storetest: negative limit")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	bot, ok := m.bots[ip]
+	if !ok || m.isSuppressed(ip) {
+		return store.BotDetail{}, false, nil
+	}
+	sessions := m.sessionsOf(ip)
+	if len(sessions) > sessionLimit {
+		sessions = sessions[:sessionLimit]
+	}
+	views := make([]store.SessionView, 0, len(sessions))
+	for _, s := range sessions {
+		views = append(views, cloneSession(s.view, m.eventsOf(s.view.SessionID, eventLimit)))
+	}
+	return store.BotDetail{Bot: cloneBot(bot), Sessions: views}, true, nil
+}
+
+// Activity returns the newest sessions of all visible bots, newest first, without events.
+func (m *Memory) Activity(_ context.Context, limit int) ([]store.ActivityRow, error) {
+	if limit < 0 {
+		return nil, fmt.Errorf("storetest: negative limit %d", limit)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var rows []*sessionRow
+	for _, row := range m.sessions {
+		if m.isSuppressed(row.ip) {
+			continue
+		}
+		if _, ok := m.bots[row.ip]; !ok {
+			continue
+		}
+		rows = append(rows, row)
+	}
+	slices.SortFunc(rows, newestFirst)
+	if len(rows) > limit {
+		rows = rows[:limit]
+	}
+
+	out := make([]store.ActivityRow, 0, len(rows))
+	for _, row := range rows {
+		bot := m.bots[row.ip]
+		out = append(out, store.ActivityRow{
+			IP:      row.ip,
+			Country: copyPtr(bot.Country),
+			ASN:     copyPtr(bot.ASN),
+			ASOrg:   copyPtr(bot.ASOrg),
+			Session: cloneSession(row.view, []store.EventView{}),
+		})
+	}
+	return out, nil
+}
+
+// UniqueSources counts the visible addresses with a handshake at or after since.
+func (m *Memory) UniqueSources(_ context.Context, since time.Time) (int64, error) {
+	since = microsecond(since)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	seen := make(map[netip.Addr]struct{})
+	for _, e := range m.events {
+		if e.view.Kind != ingest.EventHandshake || e.view.Time.Before(since) || m.isSuppressed(e.ip) {
+			continue
+		}
+		seen[e.ip] = struct{}{}
+	}
+	return int64(len(seen)), nil
+}
+
+// Retain deletes events before cutoff, then sessions that started before cutoff and have no events
+// left, then bot rows last seen before cutoff. The bots that lost rows are recomputed. Each step
+// deletes at most chunk rows per pass.
+func (m *Memory) Retain(_ context.Context, cutoff time.Time, chunk int) (store.RetentionResult, error) {
+	if chunk < 1 {
+		return store.RetentionResult{}, fmt.Errorf("storetest: retention chunk must be at least 1, got %d", chunk)
+	}
+	cutoff = microsecond(cutoff)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var res store.RetentionResult
+	touched := make(map[netip.Addr]struct{})
+	res.Events = drain(chunk, func(limit int) int { return m.deleteEventsBefore(cutoff, limit, touched) })
+	res.Sessions = drain(chunk, func(limit int) int { return m.deleteBareSessionsBefore(cutoff, limit, touched) })
+	res.Bots = drain(chunk, func(limit int) int { return m.deleteBotsBefore(cutoff, limit) })
+	for ip := range touched {
+		if _, ok := m.bots[ip]; !ok {
+			continue
+		}
+		if !m.refreshBot(ip) {
+			res.Bots++
+		}
+	}
+	return res, nil
+}
+
+// Suppress records the address and deletes its events, sessions and bot row. A second call for the
+// same address changes nothing and reports AlreadySuppressed.
+func (m *Memory) Suppress(_ context.Context, ip netip.Addr, reason string) (store.SuppressResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.isSuppressed(ip) {
+		return store.SuppressResult{AlreadySuppressed: true}, nil
+	}
+	m.suppressed[ip] = reason
+
+	var res store.SuppressResult
+	kept := m.events[:0]
+	for _, e := range m.events {
+		if e.ip == ip {
+			delete(m.dedup, e.dedupKey)
+			res.Events++
+			continue
+		}
+		kept = append(kept, e)
+	}
+	m.events = kept
+	for id, row := range m.sessions {
+		if row.ip == ip {
+			delete(m.sessions, id)
+			res.Sessions++
+		}
+	}
+	if _, ok := m.bots[ip]; ok {
+		delete(m.bots, ip)
+		res.Bots = 1
+	}
+	return res, nil
+}
+
+// upsertSession merges one session update into the stored session, creating it when needed. It
+// returns the address of the session.
+func (m *Memory) upsertSession(su store.SessionUpdate) netip.Addr {
+	row, ok := m.sessions[su.SessionID]
+	if !ok {
+		row = &sessionRow{
+			ip:   su.IP,
+			view: store.SessionView{SessionID: su.SessionID, StartedAt: microsecond(su.StartedAt)},
+		}
+		m.sessions[su.SessionID] = row
+	}
+	v := &row.view
+	if started := microsecond(su.StartedAt); started.Before(v.StartedAt) {
+		v.StartedAt = started
+	}
+	if su.Stage > v.Stage {
+		v.Stage = su.Stage
+	}
+	if su.EndedAt != nil {
+		ended := microsecond(*su.EndedAt)
+		v.EndedAt = &ended
+	}
+	setIfSet(&v.DurationMs, su.DurationMs)
+	setIfSet(&v.ProtocolVersion, su.ProtocolVersion)
+	setIfSet(&v.Intent, su.Intent)
+	setIfSet(&v.ServerAddress, su.ServerAddress)
+	setIfSet(&v.Username, su.Username)
+	setIfSet(&v.Brand, su.Brand)
+	return row.ip
+}
+
+// refreshBot recomputes the derived fields of the bot row of ip from its stored sessions and events.
+// The row is removed when no session is left. It reports whether the row still exists.
+func (m *Memory) refreshBot(ip netip.Addr) bool {
+	sessions := m.sessionsOf(ip)
+	if len(sessions) == 0 {
+		delete(m.bots, ip)
+		return false
+	}
+	bot := m.bots[ip]
+	bot.IP = ip
+	bot.Sessions = len(sessions)
+	bot.FirstSeen = sessions[len(sessions)-1].view.StartedAt
+	bot.MaxStage = store.StageNone
+	for _, s := range sessions {
+		bot.MaxStage = max(bot.MaxStage, s.view.Stage)
+	}
+	bot.LastBrand = nil
+	for _, s := range sessions {
+		if s.view.Brand != nil {
+			bot.LastBrand = copyPtr(s.view.Brand)
+			break
+		}
+	}
+	bot.Usernames = recentUsernames(sessions)
+	bot.LastSeen = m.lastSeenOf(ip, sessions[0].view.StartedAt)
+	m.bots[ip] = bot
+	return true
+}
+
+// applyGeo replaces the geo fields of the bot row that are set in g and keeps the others.
+func (m *Memory) applyGeo(ip netip.Addr, g store.Geo) {
+	bot := m.bots[ip]
+	setIfSet(&bot.ASN, g.ASN)
+	setIfSet(&bot.ASOrg, g.ASOrg)
+	setIfSet(&bot.Country, g.Country)
+	m.bots[ip] = bot
+}
+
+// sessionsOf returns the stored sessions of ip, newest first.
+func (m *Memory) sessionsOf(ip netip.Addr) []*sessionRow {
+	var rows []*sessionRow
+	for _, row := range m.sessions {
+		if row.ip == ip {
+			rows = append(rows, row)
+		}
+	}
+	slices.SortFunc(rows, newestFirst)
+	return rows
+}
+
+// eventsOf returns up to limit events of a session in time order. Events with the same time keep
+// their insertion order.
+func (m *Memory) eventsOf(sessionID string, limit int) []store.EventView {
+	views := make([]store.EventView, 0)
+	for _, e := range m.events {
+		if e.sessionID == sessionID {
+			views = append(views, cloneEvent(e.view))
+		}
+	}
+	slices.SortStableFunc(views, func(a, b store.EventView) int { return a.Time.Compare(b.Time) })
+	if len(views) > limit {
+		views = views[:limit]
+	}
+	return views
+}
+
+// lastSeenOf returns the latest event time of ip. An address without events falls back to the start
+// of its newest session.
+func (m *Memory) lastSeenOf(ip netip.Addr, newestStart time.Time) time.Time {
+	var last time.Time
+	found := false
+	for _, e := range m.events {
+		if e.ip == ip && (!found || e.view.Time.After(last)) {
+			last = e.view.Time
+			found = true
+		}
+	}
+	if !found {
+		return newestStart
+	}
+	return last
+}
+
+// deleteEventsBefore removes up to limit events that occurred before cutoff and records their
+// addresses. It returns the number removed.
+func (m *Memory) deleteEventsBefore(cutoff time.Time, limit int, touched map[netip.Addr]struct{}) int {
+	removed := 0
+	kept := m.events[:0]
+	for _, e := range m.events {
+		if removed < limit && e.view.Time.Before(cutoff) {
+			removed++
+			touched[e.ip] = struct{}{}
+			delete(m.dedup, e.dedupKey)
+			continue
+		}
+		kept = append(kept, e)
+	}
+	m.events = kept
+	return removed
+}
+
+// deleteBareSessionsBefore removes up to limit sessions that started before cutoff and have no
+// events left. It records their addresses and returns the number removed.
+func (m *Memory) deleteBareSessionsBefore(cutoff time.Time, limit int, touched map[netip.Addr]struct{}) int {
+	withEvents := make(map[string]struct{}, len(m.events))
+	for _, e := range m.events {
+		withEvents[e.sessionID] = struct{}{}
+	}
+	removed := 0
+	for id, row := range m.sessions {
+		if removed == limit {
+			break
+		}
+		if !row.view.StartedAt.Before(cutoff) {
+			continue
+		}
+		if _, ok := withEvents[id]; ok {
+			continue
+		}
+		touched[row.ip] = struct{}{}
+		delete(m.sessions, id)
+		removed++
+	}
+	return removed
+}
+
+// deleteBotsBefore removes up to limit bot rows last seen before cutoff and returns the number removed.
+func (m *Memory) deleteBotsBefore(cutoff time.Time, limit int) int {
+	removed := 0
+	for ip, bot := range m.bots {
+		if removed == limit {
+			break
+		}
+		if bot.LastSeen.Before(cutoff) {
+			delete(m.bots, ip)
+			removed++
+		}
+	}
+	return removed
+}
+
+func (m *Memory) isSuppressed(ip netip.Addr) bool {
+	_, ok := m.suppressed[ip]
+	return ok
+}
+
+// drain calls step, which removes at most limit rows per call, until a call removes nothing. It
+// returns the total.
+func drain(limit int, step func(limit int) int) int64 {
+	var total int64
+	for {
+		n := step(limit)
+		if n == 0 {
+			return total
+		}
+		total += int64(n)
+	}
+}
+
+// newestFirst orders sessions by start time, then by session id, both descending.
+func newestFirst(a, b *sessionRow) int {
+	if c := b.view.StartedAt.Compare(a.view.StartedAt); c != 0 {
+		return c
+	}
+	return strings.Compare(b.view.SessionID, a.view.SessionID)
+}
+
+// recentUsernames returns up to maxUsernames distinct usernames in the order of their most recent
+// use. sessions must be newest first.
+func recentUsernames(sessions []*sessionRow) []string {
+	names := []string{}
+	seen := make(map[string]struct{})
+	for _, s := range sessions {
+		if s.view.Username == nil {
+			continue
+		}
+		name := *s.view.Username
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+		if len(names) == maxUsernames {
+			break
+		}
+	}
+	return names
+}
+
+// checkSortKey reports an error for a sort key that the bot list does not support.
+func checkSortKey(key store.SortKey) error {
+	switch key {
+	case store.SortLastSeen, store.SortFirstSeen, store.SortSessions:
+		return nil
+	}
+	return fmt.Errorf("storetest: unknown sort key %q", key)
+}
+
+// order compares two bots in listing order: by the sort key descending, then by address descending.
+// It returns a negative number when a is listed before b.
+func order(a, b store.BotRow, key store.SortKey) int {
+	switch key {
+	case store.SortLastSeen:
+		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
+			return c
+		}
+	case store.SortFirstSeen:
+		if c := b.FirstSeen.Compare(a.FirstSeen); c != 0 {
+			return c
+		}
+	case store.SortSessions:
+		if c := cmp.Compare(b.Sessions, a.Sessions); c != 0 {
+			return c
+		}
+	}
+	return b.IP.Compare(a.IP)
+}
+
+// matchesQuery reports whether the address starts with q or the AS organisation contains q, ignoring
+// case. q is literal text: LIKE metacharacters have no meaning.
+func matchesQuery(bot store.BotRow, q string) bool {
+	needle := strings.ToLower(q)
+	if strings.HasPrefix(strings.ToLower(bot.IP.String()), needle) {
+		return true
+	}
+	return bot.ASOrg != nil && strings.Contains(strings.ToLower(*bot.ASOrg), needle)
+}
+
+// microsecond converts t to UTC and drops sub-microsecond precision, as PostgreSQL timestamptz does.
+func microsecond(t time.Time) time.Time {
+	return t.UTC().Truncate(time.Microsecond)
+}
+
+// copyPtr returns a pointer to a copy of *p, or nil when p is nil.
+func copyPtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+// setIfSet replaces *dst with a copy of src when src is set, and keeps *dst otherwise.
+func setIfSet[T any](dst **T, src *T) {
+	if src != nil {
+		*dst = copyPtr(src)
+	}
+}
+
+// cloneBot returns a copy of the row that shares no memory with the store.
+func cloneBot(b store.BotRow) store.BotRow {
+	b.ASN = copyPtr(b.ASN)
+	b.ASOrg = copyPtr(b.ASOrg)
+	b.Country = copyPtr(b.Country)
+	b.LastBrand = copyPtr(b.LastBrand)
+	b.Usernames = slices.Clone(b.Usernames)
+	return b
+}
+
+// cloneSession returns a copy of the view with the given events and no memory shared with the store.
+func cloneSession(v store.SessionView, events []store.EventView) store.SessionView {
+	v.EndedAt = copyPtr(v.EndedAt)
+	v.DurationMs = copyPtr(v.DurationMs)
+	v.ProtocolVersion = copyPtr(v.ProtocolVersion)
+	v.Intent = copyPtr(v.Intent)
+	v.ServerAddress = copyPtr(v.ServerAddress)
+	v.Username = copyPtr(v.Username)
+	v.Brand = copyPtr(v.Brand)
+	v.Events = events
+	return v
+}
+
+// cloneEvent returns a copy of the view that shares no memory with the store.
+func cloneEvent(v store.EventView) store.EventView {
+	v.Command = copyPtr(v.Command)
+	v.Text = copyPtr(v.Text)
+	v.PayloadKind = copyPtr(v.PayloadKind)
+	v.PayloadSource = copyPtr(v.PayloadSource)
+	return v
+}
