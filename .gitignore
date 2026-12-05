@@ -1,0 +1,15 @@
+.claude/
+
+# Go build output and test artifacts
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# IDE
+.idea/
+.vscode/
+
+# Local secrets
+*.env

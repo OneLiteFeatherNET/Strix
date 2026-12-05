@@ -1,0 +1,46 @@
+schema: spec-driven
+
+context: |
+  Strix is a small Go service (standard library net/http only, no router or framework) that
+  answers GET /v1/stats for the OneLiteFeather website. It reads aggregates from Mimir
+  (Prometheus HTTP API, multitenancy off) and short-lived events from Loki (single tenant),
+  both written by the Lanius honeypot through Grafana Alloy. It stores nothing itself: no
+  database, no files, no IP addresses or usernames in its responses.
+  Configuration comes from environment variables only (STRIX_LISTEN, STRIX_MIMIR_URL,
+  STRIX_LOKI_URL, STRIX_JOB, STRIX_ALLOWED_ORIGINS).
+  Deployment: non-root distroless container image, deployed by Kubernetes-FLUX in the
+  lanius namespace and published through a Cloudflare Tunnel Ingress.
+  Tests follow F.I.R.S.T.: httptest fake backends, an injected clock for the cache and the
+  time windows, no sleeps, no real network. Build and test with go test ./... and gofmt.
+  Commits and pull request titles follow Conventional Commits; release-please derives the
+  version and the changelog from them. Code pull requests contain no files under openspec/.
+  Prefer established terms from the Semantic Anchors catalog (https://llm-coding.github.io/Semantic-Anchors/).
+
+rules:
+  proposal:
+    - "BLUF: state what changes and why in the first sentences, then the current state and the details."
+    - "Name the Conventional Commits type and scope the change ships under."
+    - "A change that mixes types is split into two changes."
+    - "State what is out of scope, in particular any new storage and any authentication."
+  specs:
+    - "Write requirements in EARS syntax."
+    - "Write scenarios as Given/When/Then."
+    - "State the public response contract explicitly: field names, units, rounding, ranges and error bodies."
+  design:
+    - "Record alternatives and the decision MADR-style (options, decision drivers, consequences)."
+    - "Name every backend query (PromQL, LogQL) that the design depends on and state whether it was verified against a live backend."
+  tasks:
+    - "Every test follows F.I.R.S.T.: write the failing test first (red, green, refactor), no sleeps, injected clocks, no real network."
+    - "Task groups are numbered with unchecked checkboxes. Checkboxes are ticked in the follow-up PR, never in the code PR."
+    - "The proposal pull request contains only files under openspec/changes/<change-name>/ and is merged before the code pull request is opened."
+    - "The last task opens the code pull request under the Conventional Commits title from the proposal."
+    - "Steps that need a maintainer (repository settings, merging a release pull request) are marked (manual)."
+
+operations:
+  apply:
+    guidance:
+      - "Commit per type: a feat commit does not also carry an unrelated fix or refactor."
+      - "Run go test and gofmt locally before pushing; keep the module free of third-party dependencies unless a proposal justifies one."
+  archive:
+    guidance:
+      - "Commit the archive as docs(openspec): archive <change-name> unless it ships together with the implementation."
