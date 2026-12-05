@@ -98,6 +98,10 @@ func serve(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 		Job:            cfg.Job,
 		IngestInterval: cfg.IngestInterval,
 		AllowedOrigins: cfg.AllowedOrigins,
+		Notify:         postgres.NewNotifySource(cfg.DatabaseURL),
+		StreamMax:      cfg.StreamMax,
+		StreamMaxPerIP: cfg.StreamMaxPerIP,
+		TrustedProxies: cfg.TrustedProxies,
 		Clock:          clk,
 		Logger:         logger,
 	})

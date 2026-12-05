@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/OneLiteFeatherNET/Strix/internal/activity"
 	"github.com/OneLiteFeatherNET/Strix/internal/api"
 	"github.com/OneLiteFeatherNET/Strix/internal/clock"
 	"github.com/OneLiteFeatherNET/Strix/internal/loki"
@@ -183,6 +184,7 @@ type fixture struct {
 	stats   api.StatisticsBuilder                        // nil: okStats
 	loki    *fakeLoki                                    // nil: no lines
 	leader  *fakeLeader                                  // nil: a leader that holds the lock
+	notify  activity.Source                              // nil: no activity listener
 }
 
 // running is one started service with its listener, its clock and its fakes.
@@ -257,6 +259,7 @@ func start(t *testing.T, f fixture) *running {
 		Job:            "lanius",
 		IngestInterval: 30 * time.Second,
 		Clock:          r.clk,
+		Notify:         f.notify,
 		Logger:         slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	}
 	go func() {
