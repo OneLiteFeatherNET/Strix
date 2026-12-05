@@ -1,0 +1,35 @@
+name: prototype-images
+
+# Manual prototype image for Strix. Tags are prototype-<short sha>; releases are not involved, so this
+# does not wait for release-please. The image is built from the root Dockerfile.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  meta:
+    name: Tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Derive the prototype tag
+        id: tag
+        run: echo "tag=prototype-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+  strix:
+    name: Image
+    needs: meta
+    permissions:
+      contents: read
+      id-token: write   # keyless cosign signing
+    uses: OneLiteFeatherNET/workflows/.github/workflows/docker-publish.yml@v2.9.1
+    with:
+      image-name: "onelitefeather/strix"
+      version: ${{ needs.meta.outputs.tag }}
+      context: "."
+      dockerfile: "Dockerfile"
+    secrets: inherit
