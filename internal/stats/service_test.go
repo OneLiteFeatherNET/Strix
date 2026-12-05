@@ -298,8 +298,9 @@ func TestSeriesQueriesUseTheAlignedWindowAndStep(t *testing.T) {
 	f := newFakeProm()
 	mustBuildWith(t, f, mustRange(t, "7d"))
 
-	wantStart := utcAt(time.November, 28, 12, 0)
-	wantEnd := utcAt(time.December, 5, 12, 0)
+	// Evaluated one step later than the labels: the point t is the value at t+6h.
+	wantStart := utcAt(time.November, 28, 18, 0)
+	wantEnd := utcAt(time.December, 5, 18, 0)
 	if len(f.rangeCalls) != 2 {
 		t.Fatalf("range queries issued = %d, want 2", len(f.rangeCalls))
 	}
@@ -311,17 +312,54 @@ func TestSeriesQueriesUseTheAlignedWindowAndStep(t *testing.T) {
 	}
 }
 
-func TestSeriesMergesStatusPingsAndLoginsByTimestamp(t *testing.T) {
+func TestSeriesLastPointCoversInProgressBucket(t *testing.T) {
+	// At 21:30 the step 6h bucket [18:00, 00:00) is still in progress. Prometheus reports its
+	// increase at the evaluation time 00:00, which is the end of the bucket, not its start.
+	now := utcAt(time.December, 5, 21, 30)
 	r := mustRange(t, "7d")
 	q := BuildQueries(testJob, r)
 	f := newFakeProm()
 	f.series[q.SeriesStatusPings] = []prom.Series{{Points: []prom.Point{
-		{T: utcAt(time.December, 5, 12, 0), V: 4},
-		{T: utcAt(time.December, 4, 6, 0), V: 2},
+		{T: utcAt(time.December, 6, 0, 0), V: 7},
+	}}}
+	doc := mustBuild(t, newTestService(f, &fakeUnique{}, now), r)
+
+	last := doc.Series.Points[len(doc.Series.Points)-1]
+	if want := "2026-12-05T18:00:00Z"; last.T != want {
+		t.Fatalf("last point t = %q, want %q", last.T, want)
+	}
+	if last.StatusPings != 7 {
+		t.Errorf("last point statusPings = %d, want 7 from the in-progress bucket", last.StatusPings)
+	}
+
+	var statusCall *rangeCall
+	for i := range f.rangeCalls {
+		if f.rangeCalls[i].query == q.SeriesStatusPings {
+			statusCall = &f.rangeCalls[i]
+		}
+	}
+	if statusCall == nil {
+		t.Fatal("status pings range query not issued")
+	}
+	wantStart, wantEnd := utcAt(time.November, 29, 0, 0), utcAt(time.December, 6, 0, 0)
+	if !statusCall.start.Equal(wantStart) || !statusCall.end.Equal(wantEnd) {
+		t.Errorf("range query evaluated over %s..%s, want %s..%s (window shifted by one step)",
+			statusCall.start, statusCall.end, wantStart, wantEnd)
+	}
+}
+
+func TestSeriesMergesStatusPingsAndLoginsByTimestamp(t *testing.T) {
+	r := mustRange(t, "7d")
+	q := BuildQueries(testJob, r)
+	// The canned points are the evaluation times, one step after the labels they feed.
+	f := newFakeProm()
+	f.series[q.SeriesStatusPings] = []prom.Series{{Points: []prom.Point{
+		{T: utcAt(time.December, 5, 18, 0), V: 4},
+		{T: utcAt(time.December, 4, 12, 0), V: 2},
 	}}}
 	f.series[q.SeriesLogins] = []prom.Series{{Points: []prom.Point{
-		{T: utcAt(time.December, 5, 12, 0), V: 1},
-		{T: utcAt(time.December, 5, 6, 0), V: 3},
+		{T: utcAt(time.December, 5, 18, 0), V: 1},
+		{T: utcAt(time.December, 5, 12, 0), V: 3},
 	}}}
 	doc := mustBuildWith(t, f, r)
 

@@ -53,7 +53,8 @@ type Series struct {
 
 // Point is one step of the series.
 type Point struct {
-	// T is the start of the step in UTC, RFC 3339.
+	// T is the start of the bucket [T, T+step) in UTC, RFC 3339. The last point is the bucket in
+	// progress at the time of the request, so its counts run up to that time.
 	T string `json:"t"`
 	// StatusPings counts status handshakes in the step.
 	StatusPings int64 `json:"statusPings"`
