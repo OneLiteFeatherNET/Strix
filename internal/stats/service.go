@@ -134,24 +134,26 @@ func (s *Service) topList(ctx context.Context, figure, query, label, drop string
 	return entries, nil
 }
 
-// series evaluates the two range queries over the window that ends at the last step boundary
-// before now, and merges them into one point per step. Both ends of the window are included.
+// series evaluates the two range queries and merges them into one point per step. A point is
+// labelled with the start of its bucket [t, t+step). The last point is the bucket in progress at
+// now, so the queries are evaluated one step later, from start+step to end+step: Prometheus reports
+// the increase of a bucket at its end, and the value evaluated at t+step belongs to the point t.
 func (s *Service) series(ctx context.Context, q Queries, r RangeSpec, now time.Time) (Series, error) {
 	end := now.Truncate(r.Step)
 	start := end.Add(-r.Window)
 
-	statusPings, err := s.seriesValues(ctx, "series.statusPings", q.SeriesStatusPings, start, end, r.Step)
+	statusPings, err := s.seriesValues(ctx, "series.statusPings", q.SeriesStatusPings, start.Add(r.Step), end.Add(r.Step), r.Step)
 	if err != nil {
 		return Series{}, err
 	}
-	logins, err := s.seriesValues(ctx, "series.logins", q.SeriesLogins, start, end, r.Step)
+	logins, err := s.seriesValues(ctx, "series.logins", q.SeriesLogins, start.Add(r.Step), end.Add(r.Step), r.Step)
 	if err != nil {
 		return Series{}, err
 	}
 
 	points := make([]Point, 0, int(r.Window/r.Step)+1)
 	for t := start; !t.After(end); t = t.Add(r.Step) {
-		key := t.Unix()
+		key := t.Add(r.Step).Unix()
 		points = append(points, Point{
 			T:           t.Format(time.RFC3339),
 			StatusPings: toCount(statusPings[key]),
