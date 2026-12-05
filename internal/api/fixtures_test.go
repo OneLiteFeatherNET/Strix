@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,22 +56,61 @@ func echoStats(clk clock.Clock) *fakeStats {
 	}}
 }
 
-// spyStore wraps a store and counts its bot-view reads. When fail is set, the reads return it.
+// spyStore wraps a store and counts its bot-view reads. When fail is set, the reads return it. When
+// gate is set, Groups waits until the gate is closed before it reads.
 type spyStore struct {
 	store.Store
 	listCalls     atomic.Int32
 	detailCalls   atomic.Int32
 	activityCalls atomic.Int32
+	groupCalls    atomic.Int32
 	fail          error
+	gate          chan struct{}
+
+	mu        sync.Mutex
+	lastBot   store.BotFilter   // the filter of the last ListBots call
+	lastGroup store.GroupFilter // the filter of the last Groups call
 }
 
 // ListBots implements store.Store.
 func (s *spyStore) ListBots(ctx context.Context, f store.BotFilter) ([]store.BotRow, error) {
 	s.listCalls.Add(1)
+	s.mu.Lock()
+	s.lastBot = f
+	s.mu.Unlock()
 	if s.fail != nil {
 		return nil, s.fail
 	}
 	return s.Store.ListBots(ctx, f)
+}
+
+// Groups implements store.Store.
+func (s *spyStore) Groups(ctx context.Context, f store.GroupFilter) ([]store.GroupRow, error) {
+	s.groupCalls.Add(1)
+	s.mu.Lock()
+	s.lastGroup = f
+	s.mu.Unlock()
+	if s.gate != nil {
+		<-s.gate
+	}
+	if s.fail != nil {
+		return nil, s.fail
+	}
+	return s.Store.Groups(ctx, f)
+}
+
+// lastBotFilter returns the filter of the last ListBots call.
+func (s *spyStore) lastBotFilter() store.BotFilter {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastBot
+}
+
+// lastGroupFilter returns the filter of the last Groups call.
+func (s *spyStore) lastGroupFilter() store.GroupFilter {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastGroup
 }
 
 // BotDetail implements store.Store.

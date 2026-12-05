@@ -87,6 +87,23 @@ func (s *Store) ListBots(ctx context.Context, f store.BotFilter) ([]store.BotRow
 		conds = append(conds, fmt.Sprintf("(b.ip::text LIKE %s ESCAPE '\\' OR b.as_org ILIKE %s ESCAPE '\\')",
 			placeholder(escaped+"%"), placeholder("%"+escaped+"%")))
 	}
+	if f.ASN != 0 {
+		conds = append(conds, "b.asn = "+placeholder(f.ASN))
+	}
+	// Each session filter is its own EXISTS: the filters are evaluated over the sessions of the bot
+	// independently, as the honeypot-stats-api spec requires.
+	if f.Protocol != "" {
+		conds = append(conds, "EXISTS (SELECT 1 FROM sessions s WHERE s.ip = b.ip AND s.protocol_version = "+placeholder(f.Protocol)+")")
+	}
+	if f.Brand != "" {
+		conds = append(conds, "EXISTS (SELECT 1 FROM sessions s WHERE s.ip = b.ip AND lower(s.brand) = "+placeholder(f.Brand)+")")
+	}
+	if f.Username != "" {
+		conds = append(conds, "EXISTS (SELECT 1 FROM sessions s WHERE s.ip = b.ip AND lower(s.username) = "+placeholder(f.Username)+")")
+	}
+	if f.Server != "" {
+		conds = append(conds, "EXISTS (SELECT 1 FROM sessions s WHERE s.ip = b.ip AND lower(s.server_address) = "+placeholder(f.Server)+")")
+	}
 	query := fmt.Sprintf("SELECT %s FROM bots b WHERE %s ORDER BY b.%s DESC, b.ip DESC LIMIT %s",
 		botColumns, strings.Join(conds, " AND "), column, placeholder(f.Limit))
 

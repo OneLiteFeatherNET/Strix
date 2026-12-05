@@ -19,12 +19,17 @@ var errBotNotFound = errors.New(msgBotNotFound)
 // botsQuery is the validated query of GET /v1/bots. Only validated values are kept; the cache key
 // is built from them.
 type botsQuery struct {
-	sort    store.SortKey
-	stage   store.Stage // StageNone for any stage
-	country string      // "" for any, otherwise two upper-case letters
-	query   string      // "" for none; raw text, LIKE metacharacters match literally
-	limit   int
-	after   *store.Keyset // nil on the first page
+	sort     store.SortKey
+	stage    store.Stage // StageNone for any stage
+	country  string      // "" for any, otherwise two upper-case letters
+	query    string      // "" for none; raw text, LIKE metacharacters match literally
+	asn      int32       // 0 for any
+	protocol string      // "" for any; the canonical decimal protocol version
+	brand    string      // "" for any; lower-case
+	username string      // "" for any; lower-case
+	server   string      // "" for any; lower-case
+	limit    int
+	after    *store.Keyset // nil on the first page
 }
 
 // parseBotsQuery validates the query of GET /v1/bots. Unknown parameters are ignored; a repeated
@@ -76,6 +81,56 @@ func parseBotsQuery(raw string) (botsQuery, error) {
 		out.query = v
 	}
 
+	if v, present, err := single(q, "asn"); err != nil {
+		return botsQuery{}, err
+	} else if present {
+		asn, ok := asnValue(v)
+		if !ok {
+			return botsQuery{}, paramError("asn")
+		}
+		out.asn = asn
+	}
+
+	if v, present, err := single(q, "protocol"); err != nil {
+		return botsQuery{}, err
+	} else if present {
+		protocol, ok := protocolValue(v)
+		if !ok {
+			return botsQuery{}, paramError("protocol")
+		}
+		out.protocol = protocol
+	}
+
+	if v, present, err := single(q, "brand"); err != nil {
+		return botsQuery{}, err
+	} else if present {
+		brand, ok := brandValue(v)
+		if !ok {
+			return botsQuery{}, paramError("brand")
+		}
+		out.brand = brand
+	}
+
+	if v, present, err := single(q, "username"); err != nil {
+		return botsQuery{}, err
+	} else if present {
+		username, ok := usernameValue(v)
+		if !ok {
+			return botsQuery{}, paramError("username")
+		}
+		out.username = username
+	}
+
+	if v, present, err := single(q, "server"); err != nil {
+		return botsQuery{}, err
+	} else if present {
+		server, ok := serverValue(v)
+		if !ok {
+			return botsQuery{}, paramError("server")
+		}
+		out.server = server
+	}
+
 	limit, err := limitParam(q)
 	if err != nil {
 		return botsQuery{}, err
@@ -110,6 +165,21 @@ func (q botsQuery) cacheKey() string {
 	if q.query != "" {
 		v.Set("q", q.query)
 	}
+	if q.asn != 0 {
+		v.Set("asn", strconv.Itoa(int(q.asn)))
+	}
+	if q.protocol != "" {
+		v.Set("protocol", q.protocol)
+	}
+	if q.brand != "" {
+		v.Set("brand", q.brand)
+	}
+	if q.username != "" {
+		v.Set("username", q.username)
+	}
+	if q.server != "" {
+		v.Set("server", q.server)
+	}
 	if q.after != nil {
 		v.Set("cursor", encodeCursor(q.sort, *q.after))
 	}
@@ -128,27 +198,33 @@ func (s *Server) handleBots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	body, err := s.botsCache.Get(r.Context(), query.cacheKey(), func(ctx context.Context) (botListBody, error) {
-		return s.fetchBots(ctx, query)
+	value, err := s.viewCache.Get(r.Context(), query.cacheKey(), func(ctx context.Context) (any, error) {
+		body, err := s.fetchBots(ctx, query)
+		return body, err
 	})
 	if err != nil {
 		s.log.Error(logBotsUnavailable, "endpoint", "/v1/bots")
 		writeError(w, http.StatusServiceUnavailable, msgBotsUnavailable)
 		return
 	}
-	writeJSON(w, http.StatusOK, cacheBotView, body)
+	writeJSON(w, http.StatusOK, cacheBotView, value.(botListBody))
 }
 
 // fetchBots reads one page of the bot list. It asks the store for one row more than the limit: the
 // extra row only tells whether a next page exists.
 func (s *Server) fetchBots(ctx context.Context, q botsQuery) (botListBody, error) {
 	rows, err := s.store.ListBots(ctx, store.BotFilter{
-		Sort:    q.sort,
-		Stage:   q.stage,
-		Country: q.country,
-		Query:   q.query,
-		After:   q.after,
-		Limit:   q.limit + 1,
+		Sort:     q.sort,
+		Stage:    q.stage,
+		Country:  q.country,
+		Query:    q.query,
+		ASN:      q.asn,
+		Protocol: q.protocol,
+		Brand:    q.brand,
+		Username: q.username,
+		Server:   q.server,
+		After:    q.after,
+		Limit:    q.limit + 1,
 	})
 	if err != nil {
 		return botListBody{}, err
@@ -193,8 +269,9 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := "bot?ip=" + addr.String()
-	body, err := s.botCache.Get(r.Context(), key, func(ctx context.Context) (botDetailBody, error) {
-		return s.fetchBot(ctx, addr)
+	value, err := s.viewCache.Get(r.Context(), key, func(ctx context.Context) (any, error) {
+		body, err := s.fetchBot(ctx, addr)
+		return body, err
 	})
 	switch {
 	case errors.Is(err, errBotNotFound):
@@ -203,7 +280,7 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 		s.log.Error(logBotUnavailable, "endpoint", "/v1/bots/{ip}")
 		writeError(w, http.StatusServiceUnavailable, msgBotUnavailable)
 	default:
-		writeJSON(w, http.StatusOK, cacheBotView, body)
+		writeJSON(w, http.StatusOK, cacheBotView, value.(botDetailBody))
 	}
 }
 

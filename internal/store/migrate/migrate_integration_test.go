@@ -193,6 +193,23 @@ func TestUpCreatesEveryIndexOfTheDesign(t *testing.T) {
 	}
 }
 
+// TestUpCreatesTheAsnIndexOfTheBotGroups checks the index that the ASN group query and the asn filter
+// of the bot list use: the group statement probes it once per group for the organisation name.
+func TestUpCreatesTheAsnIndexOfTheBotGroups(t *testing.T) {
+	pool := newPool(t, startPostgres(t))
+	ctx := t.Context()
+	if err := Up(ctx, pool); err != nil {
+		t.Fatalf("Up returned error: %v", err)
+	}
+	var def string
+	if err := pool.QueryRow(ctx, "SELECT indexdef FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'bots_asn_idx'").Scan(&def); err != nil {
+		t.Fatalf("read definition of bots_asn_idx: %v", err)
+	}
+	if !strings.Contains(def, "(asn, last_seen DESC, ip DESC)") {
+		t.Errorf("bots_asn_idx is %q, want (asn, last_seen DESC, ip DESC)", def)
+	}
+}
+
 func TestBotIndexesEndInIPDescendingToMatchKeysetOrder(t *testing.T) {
 	pool := newPool(t, startPostgres(t))
 	ctx := t.Context()

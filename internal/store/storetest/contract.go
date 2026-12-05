@@ -74,6 +74,7 @@ func RunContract(t *testing.T, newStore func(t *testing.T) store.Store) {
 		{"Retain keeps a bot seen yesterday with its retained sessions", checkRetainKeepsRecentBot},
 		{"Retain in chunks of one row gives the same result", checkRetainInChunksOfOneRow},
 	}
+	cases = append(cases, groupCases...)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			c.run(t, newStore(t))

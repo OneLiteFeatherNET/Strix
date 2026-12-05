@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -200,6 +201,9 @@ func (m *Memory) ListBots(_ context.Context, f store.BotFilter) ([]store.BotRow,
 		if f.Query != "" && !matchesQuery(bot, f.Query) {
 			continue
 		}
+		if !m.matchesSessionFilters(ip, bot, f) {
+			continue
+		}
 		if position != nil && order(*position, bot, f.Sort) >= 0 {
 			continue
 		}
@@ -214,6 +218,228 @@ func (m *Memory) ListBots(_ context.Context, f store.BotFilter) ([]store.BotRow,
 	}
 	return rows, nil
 }
+
+// matchesSessionFilters reports whether a bot matches the ASN filter and each session filter. Every
+// session filter is evaluated over the sessions of the bot on its own.
+func (m *Memory) matchesSessionFilters(ip netip.Addr, bot store.BotRow, f store.BotFilter) bool {
+	if f.ASN != 0 && (bot.ASN == nil || *bot.ASN != f.ASN) {
+		return false
+	}
+	if f.Protocol == "" && f.Brand == "" && f.Username == "" && f.Server == "" {
+		return true
+	}
+	var protocol, brand, username, server bool
+	for _, row := range m.sessionsOf(ip) {
+		v := row.view
+		protocol = protocol || f.Protocol != "" && v.ProtocolVersion != nil && *v.ProtocolVersion == f.Protocol
+		brand = brand || f.Brand != "" && v.Brand != nil && strings.ToLower(*v.Brand) == f.Brand
+		username = username || f.Username != "" && v.Username != nil && strings.ToLower(*v.Username) == f.Username
+		server = server || f.Server != "" && v.ServerAddress != nil && strings.ToLower(*v.ServerAddress) == f.Server
+	}
+	return (f.Protocol == "" || protocol) && (f.Brand == "" || brand) &&
+		(f.Username == "" || username) && (f.Server == "" || server)
+}
+
+// Groups returns up to f.Limit groups of the visible bots. Groups by network or country take the
+// bot rows; groups by protocol take the sessions with a canonical protocol version.
+func (m *Memory) Groups(_ context.Context, f store.GroupFilter) ([]store.GroupRow, error) {
+	if err := checkGroupFilter(f); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	groups := make(map[string]*groupAcc)
+	for ip, bot := range m.bots {
+		if m.isSuppressed(ip) {
+			continue
+		}
+		if f.By == store.GroupByProtocol {
+			m.addProtocolSessions(groups, ip, bot)
+			continue
+		}
+		key := store.GroupKeyUnknown
+		switch {
+		case f.By == store.GroupByASN && bot.ASN != nil:
+			key = strconv.FormatInt(int64(*bot.ASN), 10)
+		case f.By == store.GroupByCountry && bot.Country != nil:
+			key = *bot.Country
+		}
+		acc := groupFor(groups, key)
+		acc.add(bot.Sessions, bot.FirstSeen, bot.LastSeen, bot.MaxStage)
+		if f.By == store.GroupByASN && bot.ASOrg != nil {
+			acc.offerOrg(ip, bot.LastSeen, bot.ASOrg)
+		}
+	}
+
+	rows := make([]store.GroupRow, 0, len(groups))
+	for key, acc := range groups {
+		rows = append(rows, acc.row(key, f.By))
+	}
+	slices.SortFunc(rows, func(a, b store.GroupRow) int { return compareGroups(a, b, f.Sort) })
+	if len(rows) > f.Limit {
+		rows = rows[:f.Limit]
+	}
+	return rows, nil
+}
+
+// groupAcc accumulates the figures of one group.
+type groupAcc struct {
+	bots      int
+	sessions  int
+	first     time.Time
+	last      time.Time
+	maxStage  store.Stage
+	org       *string
+	orgLast   time.Time // last seen of the bot that supplied org
+	orgIP     netip.Addr
+	protoBots map[netip.Addr]struct{} // bots counted in a protocol group
+}
+
+// groupFor returns the accumulator of key, creating it when needed.
+func groupFor(groups map[string]*groupAcc, key string) *groupAcc {
+	acc, ok := groups[key]
+	if !ok {
+		acc = &groupAcc{}
+		groups[key] = acc
+	}
+	return acc
+}
+
+// add folds one bot into the group.
+func (a *groupAcc) add(sessions int, first, last time.Time, stage store.Stage) {
+	a.bots++
+	if a.bots == 1 || first.Before(a.first) {
+		a.first = first
+	}
+	if a.bots == 1 || last.After(a.last) {
+		a.last = last
+	}
+	a.sessions += sessions
+	a.maxStage = max(a.maxStage, stage)
+}
+
+// offerOrg keeps the organisation name of the bot with the latest last seen that has one. Ties go
+// to the higher address, as in the bot list.
+func (a *groupAcc) offerOrg(ip netip.Addr, last time.Time, org *string) {
+	if a.org == nil || last.After(a.orgLast) || (last.Equal(a.orgLast) && ip.Compare(a.orgIP) > 0) {
+		a.org = copyPtr(org)
+		a.orgLast = last
+		a.orgIP = ip
+	}
+}
+
+// row returns the group row of key for the grouping by.
+func (a *groupAcc) row(key string, by store.GroupBy) store.GroupRow {
+	row := store.GroupRow{
+		Key:       key,
+		Bots:      a.bots,
+		Sessions:  a.sessions,
+		FirstSeen: a.first,
+		LastSeen:  a.last,
+		MaxStage:  a.maxStage,
+	}
+	if key == store.GroupKeyUnknown {
+		return row
+	}
+	switch by {
+	case store.GroupByASN:
+		n, _ := strconv.ParseInt(key, 10, 32)
+		row.ASN = int32Ref(int32(n))
+		row.ASOrg = a.org
+	case store.GroupByCountry:
+		row.Country = &key
+	case store.GroupByProtocol:
+		n, _ := strconv.ParseInt(key, 10, 32)
+		row.ProtocolVersion = int32Ref(int32(n))
+	}
+	return row
+}
+
+// addProtocolSessions counts the sessions of a bot in the protocol groups. A bot counts once in each
+// group it has a session in; its figures are the bot's own.
+func (m *Memory) addProtocolSessions(groups map[string]*groupAcc, ip netip.Addr, bot store.BotRow) {
+	for _, row := range m.sessionsOf(ip) {
+		key := protocolKey(row.view.ProtocolVersion)
+		acc := groupFor(groups, key)
+		acc.sessions++
+		if acc.protoBots == nil {
+			acc.protoBots = make(map[netip.Addr]struct{})
+		}
+		if _, counted := acc.protoBots[ip]; !counted {
+			acc.protoBots[ip] = struct{}{}
+			acc.add(0, bot.FirstSeen, bot.LastSeen, bot.MaxStage)
+		}
+	}
+}
+
+// protocolKey returns the group key of a protocol version: the version when it is a canonical decimal
+// integer, unknown otherwise.
+func protocolKey(v *string) string {
+	if v == nil || !canonicalProtocol(*v) {
+		return store.GroupKeyUnknown
+	}
+	return *v
+}
+
+// canonicalProtocol reports whether s is 0 or a decimal integer without leading zeros, with an
+// optional minus sign, of at most nine digits. It is the same rule as the PostgreSQL group query.
+func canonicalProtocol(s string) bool {
+	if s == "0" {
+		return true
+	}
+	body := strings.TrimPrefix(s, "-")
+	if body == "" || len(body) > 9 || body[0] < '1' || body[0] > '9' {
+		return false
+	}
+	for i := 0; i < len(body); i++ {
+		if body[i] < '0' || body[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// checkGroupFilter reports an error for a grouping, an ordering or a limit that the group list does
+// not support.
+func checkGroupFilter(f store.GroupFilter) error {
+	switch f.By {
+	case store.GroupByASN, store.GroupByCountry, store.GroupByProtocol:
+	default:
+		return fmt.Errorf("storetest: unknown grouping %q", f.By)
+	}
+	switch f.Sort {
+	case store.GroupSortBots, store.GroupSortSessions, store.GroupSortLastSeen:
+	default:
+		return fmt.Errorf("storetest: unknown group sort %q", f.Sort)
+	}
+	if f.Limit < 0 {
+		return fmt.Errorf("storetest: negative limit %d", f.Limit)
+	}
+	return nil
+}
+
+// compareGroups orders two groups by the sort value descending, then by key ascending as bytes.
+func compareGroups(a, b store.GroupRow, sort store.GroupSort) int {
+	switch sort {
+	case store.GroupSortSessions:
+		if c := cmp.Compare(b.Sessions, a.Sessions); c != 0 {
+			return c
+		}
+	case store.GroupSortLastSeen:
+		if c := b.LastSeen.Compare(a.LastSeen); c != 0 {
+			return c
+		}
+	default:
+		if c := cmp.Compare(b.Bots, a.Bots); c != 0 {
+			return c
+		}
+	}
+	return strings.Compare(a.Key, b.Key)
+}
+
+// int32Ref returns a pointer to v.
+func int32Ref(v int32) *int32 { return &v }
 
 // BotDetail returns one bot with its newest sessions, each with its earliest events. ok is false
 // for an unknown or suppressed address.

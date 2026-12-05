@@ -9,7 +9,8 @@ serves JSON for the website. It returns no HTML; text sent by bots is returned a
 | Method and path | Purpose |
 |---|---|
 | `GET /v1/stats?range=24h\|7d\|30d` | Totals, a time series and top lists. Default `7d`. |
-| `GET /v1/bots` | Bot list. Filters `sort`, `stage`, `country`, `q`; keyset pagination with `limit` and `cursor`. |
+| `GET /v1/bots` | Bot list. Filters `sort`, `stage`, `country`, `q`, `asn`, `protocol`, `brand`, `username`, `server`; keyset pagination with `limit` and `cursor`. |
+| `GET /v1/groups?by=asn\|country\|protocol` | Bots grouped by network, country or protocol version, with `sort` `bots`, `sessions` or `last_seen` and `limit` 1 to 100. Default `bots`, `50`. |
 | `GET /v1/bots/{ip}` | One bot with its 20 most recent sessions and their events. |
 | `GET /v1/activity` | The newest sessions across all bots. `limit` 1 to 100, default 50. |
 | `GET /healthz` | Liveness. |

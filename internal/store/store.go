@@ -154,6 +154,56 @@ type BotFilter struct {
 	Query   string  // "" for any; raw text, LIKE metacharacters match literally
 	After   *Keyset // nil for the first page
 	Limit   int     // rows to return, at most this many
+
+	ASN      int32  // 0 for any, otherwise a positive ASN
+	Protocol string // "" for any; otherwise the canonical decimal protocol version
+	Brand    string // "" for any; otherwise lower-case; matches a session with this brand
+	Username string // "" for any; otherwise lower-case; matches a session with this username
+	Server   string // "" for any; otherwise lower-case; matches a session with this server address
+}
+
+// GroupBy is the grouping of the group list.
+type GroupBy string
+
+// Groupings accepted by the group list.
+const (
+	GroupByASN      GroupBy = "asn"
+	GroupByCountry  GroupBy = "country"
+	GroupByProtocol GroupBy = "protocol"
+)
+
+// GroupSort is the ordering of the group list. All orderings are descending.
+type GroupSort string
+
+// Orderings accepted by the group list.
+const (
+	GroupSortBots     GroupSort = "bots"
+	GroupSortSessions GroupSort = "sessions"
+	GroupSortLastSeen GroupSort = "last_seen"
+)
+
+// GroupKeyUnknown is the key of the group of rows without the grouping value.
+const GroupKeyUnknown = "unknown"
+
+// GroupFilter selects the groups of the group list.
+type GroupFilter struct {
+	By    GroupBy   // required
+	Sort  GroupSort // required
+	Limit int       // groups to return, at most this many
+}
+
+// GroupRow is one group of the group list. Fields that the grouping does not fill are nil.
+type GroupRow struct {
+	Key             string // decimal ASN, upper-case country, decimal protocol version, or GroupKeyUnknown
+	ASN             *int32 // by asn only
+	ASOrg           *string
+	Country         *string // by country only
+	ProtocolVersion *int32  // by protocol only
+	Bots            int
+	Sessions        int
+	FirstSeen       time.Time
+	LastSeen        time.Time
+	MaxStage        Stage // StageNone when no stage is known
 }
 
 // EventView is one stored event as published.
@@ -229,6 +279,10 @@ type Store interface {
 
 	// ListBots returns up to f.Limit bots in the order of f.Sort.
 	ListBots(ctx context.Context, f BotFilter) ([]BotRow, error)
+
+	// Groups returns up to f.Limit groups of the public bots, grouped by f.By and ordered by f.Sort
+	// descending, then by key ascending in byte order. Suppressed addresses are not counted.
+	Groups(ctx context.Context, f GroupFilter) ([]GroupRow, error)
 
 	// BotDetail returns one bot with up to sessionLimit sessions, newest first. Each session holds
 	// up to eventLimit events in time order. ok is false when the address is unknown or suppressed.
