@@ -531,3 +531,105 @@ func TestParseLineReadsGeoAttributes(t *testing.T) {
 }
 
 func ptrInt32(v int32) *int32 { return &v }
+
+// parsedIdentity is the client identity of a parsed line as the tests compare it.
+func parsedIdentity(p parsedLine) (uuid, kind *string) {
+	return p.session.clientUUID, p.session.clientUUIDKind
+}
+
+func TestParseLineKeepsEmptyLoginName(t *testing.T) {
+	p := mustParse(t, lanius(parseTime, EventLogin, map[string]any{AttrUsername: ""}))
+	if p.session.username == nil {
+		t.Fatal("username = nil, want the empty string")
+	}
+	if *p.session.username != "" {
+		t.Errorf("username = %q, want the empty string", *p.session.username)
+	}
+}
+
+func TestParseLineStoresNoLoginNameWhenTheAttributeIsAbsent(t *testing.T) {
+	p := mustParse(t, lanius(parseTime, EventHandshake, nil))
+	if p.session.username != nil {
+		t.Errorf("username = %q, want nil", *p.session.username)
+	}
+}
+
+func TestParseLineStoresNoLoginNameWhenTheAttributeIsNotAString(t *testing.T) {
+	p := mustParse(t, lanius(parseTime, EventLogin, map[string]any{AttrUsername: 42}))
+	if p.session.username != nil {
+		t.Errorf("username = %q, want nil", *p.session.username)
+	}
+}
+
+func TestParseLineStoresClientUUIDInLowerCaseWithItsKind(t *testing.T) {
+	p := mustParse(t, lanius(parseTime, EventLogin, map[string]any{
+		AttrClientUUID:     "1A2B3C4D-1111-4222-8333-444455556666",
+		AttrClientUUIDKind: "offline",
+	}))
+	uuid, kind := parsedIdentity(p)
+	if uuid == nil || *uuid != "1a2b3c4d-1111-4222-8333-444455556666" {
+		t.Errorf("client UUID = %v, want the lower-case UUID", uuid)
+	}
+	if kind == nil || *kind != "offline" {
+		t.Errorf("client UUID kind = %v, want offline", kind)
+	}
+}
+
+func TestParseLineDropsMalformedClientUUIDAndItsKind(t *testing.T) {
+	cases := []struct {
+		name  string
+		value any
+	}{
+		{name: "not a UUID", value: "not-a-uuid"},
+		{name: "33 characters", value: "1a2b3c4d-1111-4222-8333-44445555666"},
+		{name: "no hyphens", value: "1a2b3c4d111142228333444455556666"},
+		{name: "non-hex character", value: "1a2b3c4d-1111-4222-8333-44445555666g"},
+		{name: "JSON number", value: 12345},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := mustParse(t, lanius(parseTime, EventLogin, map[string]any{
+				AttrClientUUID:     c.value,
+				AttrClientUUIDKind: "offline",
+			}))
+			uuid, kind := parsedIdentity(p)
+			if uuid != nil || kind != nil {
+				t.Errorf("client UUID, kind = %v, %v; want nil, nil", uuid, kind)
+			}
+		})
+	}
+}
+
+func TestParseLineDropsUnknownClientUUIDKindAndKeepsTheUUID(t *testing.T) {
+	p := mustParse(t, lanius(parseTime, EventLogin, map[string]any{
+		AttrClientUUID:     "1a2b3c4d-1111-4222-8333-444455556666",
+		AttrClientUUIDKind: "mojang",
+	}))
+	uuid, kind := parsedIdentity(p)
+	if uuid == nil || *uuid != "1a2b3c4d-1111-4222-8333-444455556666" {
+		t.Errorf("client UUID = %v, want the UUID", uuid)
+	}
+	if kind != nil {
+		t.Errorf("client UUID kind = %q, want nil", *kind)
+	}
+}
+
+func TestParseLineDropsClientUUIDKindWithoutAValidUUID(t *testing.T) {
+	p := mustParse(t, lanius(parseTime, EventLogin, map[string]any{AttrClientUUIDKind: "offline"}))
+	uuid, kind := parsedIdentity(p)
+	if uuid != nil || kind != nil {
+		t.Errorf("client UUID, kind = %v, %v; want nil, nil", uuid, kind)
+	}
+}
+
+// TestParseLineKeepsUnknownProtocolVersionsAsDecimalText locks the storage form of versions that no
+// name or range covers: they are stored as their decimal text and never dropped (design.md, decision 6).
+func TestParseLineKeepsUnknownProtocolVersionsAsDecimalText(t *testing.T) {
+	for _, version := range []int{99999, -1, 1000000} {
+		p := mustParse(t, lanius(parseTime, EventHandshake, map[string]any{AttrProtocolVersion: version}))
+		want := strconv.Itoa(version)
+		if p.session.protocolVersion == nil || *p.session.protocolVersion != want {
+			t.Errorf("protocol version of %d = %v, want %q", version, p.session.protocolVersion, want)
+		}
+	}
+}

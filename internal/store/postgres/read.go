@@ -127,12 +127,23 @@ func (s *Store) ListBots(ctx context.Context, f store.BotFilter) ([]store.BotRow
 }
 
 // BotsByAddress returns the public bots among ips in one query, in no particular order. Suppressed
-// addresses and addresses without a bot row are absent.
+// addresses and addresses without a bot row are absent. Each row carries the client identity of the
+// bot's most recent session with a UUID, from a lateral join of the same query.
 func (s *Store) BotsByAddress(ctx context.Context, ips []netip.Addr) ([]store.BotRow, error) {
 	if len(ips) == 0 {
 		return nil, nil
 	}
-	query := "SELECT " + botColumns + " FROM bots b WHERE b.ip = ANY($1::inet[]) AND " + notSuppressed
+	query := `
+SELECT ` + botColumns + `, id.prefix, id.kind
+FROM bots b
+LEFT JOIN LATERAL (
+  SELECT ` + clientUUIDPrefixSQL + ` AS prefix, s.client_uuid_kind AS kind
+  FROM sessions s
+  WHERE s.ip = b.ip AND s.client_uuid IS NOT NULL
+  ORDER BY s.started_at DESC, s.session_id DESC
+  LIMIT 1
+) id ON true
+WHERE b.ip = ANY($1::inet[]) AND ` + notSuppressed
 	rows, err := s.pool.Query(ctx, query, ips)
 	if err != nil {
 		return nil, fmt.Errorf("store: bots by address: %w", err)
@@ -140,10 +151,12 @@ func (s *Store) BotsByAddress(ctx context.Context, ips []netip.Addr) ([]store.Bo
 	defer rows.Close()
 	var out []store.BotRow
 	for rows.Next() {
-		row, err := scanBot(rows)
+		var prefix, kind *string
+		row, err := scanBot(rows, &prefix, &kind)
 		if err != nil {
 			return nil, fmt.Errorf("store: scan bot: %w", err)
 		}
+		row.ClientUUIDPrefix, row.ClientUUIDKind = prefix, kind
 		out = append(out, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -261,7 +274,7 @@ func scanSessionWithEvent(r scanner, evTime **time.Time, evKind, evCommand, evTe
 		stage int16
 	)
 	err := r.Scan(&id, &v.StartedAt, &v.EndedAt, &v.DurationMs, &v.ProtocolVersion, &v.Intent,
-		&v.ServerAddress, &v.Username, &v.Brand, &stage,
+		&v.ServerAddress, &v.Username, &v.Brand, &stage, &v.ClientUUIDPrefix, &v.ClientUUIDKind,
 		evTime, evKind, evCommand, evText, evPKind, evPSource)
 	if err != nil {
 		return "", store.SessionView{}, err
@@ -314,7 +327,7 @@ LIMIT $1`
 		)
 		err := rows.Scan(&ip, &row.Country, &row.ASN, &row.ASOrg,
 			&id, &sv.StartedAt, &sv.EndedAt, &sv.DurationMs, &sv.ProtocolVersion, &sv.Intent,
-			&sv.ServerAddress, &sv.Username, &sv.Brand, &stage)
+			&sv.ServerAddress, &sv.Username, &sv.Brand, &stage, &sv.ClientUUIDPrefix, &sv.ClientUUIDKind)
 		if err != nil {
 			return nil, fmt.Errorf("store: scan activity: %w", err)
 		}

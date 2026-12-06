@@ -139,7 +139,8 @@ func TestBotDetailKeysMatchContract(t *testing.T) {
 		"lastSeen", "sessions", "maxStage", "lastBrand", "usernames", "recentSessions")
 	session := objectAt(t, top, "recentSessions")
 	requireKeys(t, "session item", session, "sessionId", "startedAt", "endedAt", "durationMs",
-		"protocolVersion", "intent", "serverAddress", "username", "brand", "stage", "events")
+		"protocolVersion", "intent", "serverAddress", "username", "brand", "clientUuid", "clientUuidKind",
+		"stage", "events")
 	requireKeys(t, "event item", objectAt(t, session, "events"), "t", "event", "command", "text",
 		"payloadKind", "payloadSource")
 }
@@ -152,8 +153,8 @@ func TestActivityItemKeysMatchContract(t *testing.T) {
 
 	requireKeys(t, "activity", top, "generatedAt", "items")
 	requireKeys(t, "activity item", objectAt(t, top, "items"), "sessionId", "startedAt", "endedAt",
-		"durationMs", "protocolVersion", "intent", "serverAddress", "username", "brand", "stage",
-		"ip", "country", "asn", "asOrg")
+		"durationMs", "protocolVersion", "intent", "serverAddress", "username", "brand", "clientUuid",
+		"clientUuidKind", "stage", "ip", "country", "asn", "asOrg")
 }
 
 func TestAbsentSessionValuesAreNullNotOmitted(t *testing.T) {
@@ -166,7 +167,7 @@ func TestAbsentSessionValuesAreNullNotOmitted(t *testing.T) {
 	session := objectAt(t, decodeAny(t, okBody(t, get(t, h.h, "/v1/bots/203.0.113.7"))), "recentSessions")
 	event := objectAt(t, session, "events")
 
-	for _, key := range []string{"endedAt", "durationMs", "protocolVersion", "intent", "serverAddress", "username", "brand"} {
+	for _, key := range []string{"endedAt", "durationMs", "protocolVersion", "intent", "serverAddress", "username", "brand", "clientUuid", "clientUuidKind"} {
 		if v, ok := session[key]; !ok || v != nil {
 			t.Errorf("session %s = %v (present %v), want null present", key, v, ok)
 		}

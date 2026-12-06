@@ -99,6 +99,8 @@ type SessionUpdate struct {
 	ServerAddress   *string
 	Username        *string
 	Brand           *string
+	ClientUUID      *string // canonical lowercase UUID; stored in full, never published
+	ClientUUIDKind  *string // offline or other; nil whenever ClientUUID is nil
 	Stage           Stage
 }
 
@@ -136,6 +138,11 @@ type BotRow struct {
 	MaxStage  Stage
 	LastBrand *string
 	Usernames []string // at most 20 distinct, most recent first
+
+	// ClientUUIDPrefix and ClientUUIDKind are the client identity of the bot's most recent session
+	// with a UUID. Only BotsByAddress fills them.
+	ClientUUIDPrefix *string
+	ClientUUIDKind   *string
 }
 
 // Keyset is the position after which the next bot page starts. Only the field of the active
@@ -218,17 +225,19 @@ type EventView struct {
 
 // SessionView is one stored session as published.
 type SessionView struct {
-	SessionID       string
-	StartedAt       time.Time
-	EndedAt         *time.Time
-	DurationMs      *int32
-	ProtocolVersion *string
-	Intent          *string
-	ServerAddress   *string
-	Username        *string
-	Brand           *string
-	Stage           Stage
-	Events          []EventView // time order; empty in activity rows
+	SessionID        string
+	StartedAt        time.Time
+	EndedAt          *time.Time
+	DurationMs       *int32
+	ProtocolVersion  *string
+	Intent           *string
+	ServerAddress    *string
+	Username         *string
+	Brand            *string
+	ClientUUIDPrefix *string // first eight lowercase hex characters of the client UUID; never the full value
+	ClientUUIDKind   *string
+	Stage            Stage
+	Events           []EventView // time order; empty in activity rows
 }
 
 // BotDetail is one bot with its most recent sessions.

@@ -50,6 +50,8 @@ type sessionJSON struct {
 	ServerAddress   *string     `json:"serverAddress"`
 	Username        *string     `json:"username"`
 	Brand           *string     `json:"brand"`
+	ClientUUID      *string     `json:"clientUuid"`
+	ClientUUIDKind  *string     `json:"clientUuidKind"`
 	Stage           *string     `json:"stage"`
 	Events          []eventJSON `json:"events"`
 }
@@ -75,6 +77,8 @@ type activityItemJSON struct {
 	ServerAddress   *string `json:"serverAddress"`
 	Username        *string `json:"username"`
 	Brand           *string `json:"brand"`
+	ClientUUID      *string `json:"clientUuid"`
+	ClientUUIDKind  *string `json:"clientUuidKind"`
 	Stage           *string `json:"stage"`
 	IP              string  `json:"ip"`
 	Country         *string `json:"country"`

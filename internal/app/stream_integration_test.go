@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -112,9 +113,22 @@ func TestStreamDeliversABotChangeFromTheDatabase(t *testing.T) {
 		t.Errorf("event data = %q, want the bot %s with one session", data, bot1)
 	}
 
+	// The event is the list item plus the two client identity keys, which are null here.
+	var listBody struct {
+		Items []map[string]any `json:"items"`
+	}
+	var streamObj map[string]any
+	if err := json.Unmarshal([]byte(data), &streamObj); err != nil {
+		t.Fatalf("event data %q is not an object: %v", data, err)
+	}
+	delete(streamObj, "clientUuid")
+	delete(streamObj, "clientUuidKind")
 	list := serve(h, "/v1/bots")
-	if !strings.Contains(list.Body.String(), data) {
-		t.Errorf("GET /v1/bots does not carry the streamed item byte for byte:\nstream: %s\nlist:   %s", data, list.Body.String())
+	if err := json.Unmarshal(list.Body.Bytes(), &listBody); err != nil || len(listBody.Items) != 1 {
+		t.Fatalf("GET /v1/bots = %q, want one item", list.Body.String())
+	}
+	if !reflect.DeepEqual(streamObj, listBody.Items[0]) {
+		t.Errorf("GET /v1/bots item without the identity keys = %v, want the streamed item %v", listBody.Items[0], streamObj)
 	}
 }
 

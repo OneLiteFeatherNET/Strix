@@ -26,6 +26,13 @@ const (
 	ReasonNonPublicAddress = "non_public_address"
 )
 
+// Reasons a value of a stored line is dropped. The line itself is still stored. They are the keys of
+// CycleResult.Dropped, and the value is never logged with them.
+const (
+	ReasonInvalidClientUUID     = "invalid_client_uuid"
+	ReasonInvalidClientUUIDKind = "invalid_client_uuid_kind"
+)
+
 // intentLogin is the handshake intent of a login handshake (design decision 2 counts it as
 // loginAttempts). The contract file does not name it yet.
 const intentLogin = "login"
@@ -39,6 +46,7 @@ type parsedLine struct {
 	stage   store.Stage
 	session sessionFacts
 	geo     *store.Geo // nil when the line carries no geo attribute
+	dropped []string   // reasons of the identity values that were dropped, see Reason constants
 }
 
 // sessionFacts are the values a line contributes to its session update.
@@ -48,6 +56,8 @@ type sessionFacts struct {
 	serverAddress   *string
 	username        *string
 	brand           *string
+	clientUUID      *string // canonical lowercase; set together with clientUUIDKind by a line with a valid UUID
+	clientUUIDKind  *string
 	endedAt         *time.Time // set by a disconnect line only
 	durationMs      *int32     // set by a disconnect line only, may be nil
 }
@@ -116,9 +126,11 @@ func parseLine(e loki.Entry) (parsedLine, string) {
 		intent:          nonEmpty(intent),
 		protocolVersion: nonEmpty(scalarString(attrs, AttrProtocolVersion)),
 		serverAddress:   nonEmpty(optionalString(attrs, AttrServerAddress)),
-		username:        nonEmpty(optionalString(attrs, AttrUsername)),
+		username:        optionalString(attrs, AttrUsername), // "" is a name; only an absent value is no name
 		brand:           nonEmpty(optionalString(attrs, AttrBrand)),
 	}
+	var dropped []string
+	facts.clientUUID, facts.clientUUIDKind, dropped = clientIdentity(attrs)
 	if event == EventDisconnect {
 		ended := ev.Time
 		facts.endedAt = &ended
@@ -140,7 +152,63 @@ func parseLine(e loki.Entry) (parsedLine, string) {
 		stage:   stageOf(event, secret, intent),
 		session: facts,
 		geo:     geo,
+		dropped: dropped,
 	}, ""
+}
+
+// clientIdentity reads the client UUID and its kind of a line. Both are set only when the UUID is a
+// valid UUID, and the UUID is returned in lower case. A value that does not meet the rules is
+// dropped and its reason is returned. An invalid UUID drops its kind too, but counts once. A kind
+// without a UUID on the same line is dropped and counted.
+func clientIdentity(attrs map[string]any) (uuid, kind *string, dropped []string) {
+	raw, hasUUID := attrs[AttrClientUUID]
+	_, hasKind := attrs[AttrClientUUIDKind]
+	if !hasUUID {
+		if hasKind {
+			return nil, nil, []string{ReasonInvalidClientUUIDKind}
+		}
+		return nil, nil, nil
+	}
+
+	s, _ := raw.(string) // a JSON number or any other type is not a UUID
+	valid, ok := normalizeUUID(s)
+	if !ok {
+		return nil, nil, []string{ReasonInvalidClientUUID}
+	}
+	uuid = &valid
+	if hasKind {
+		if k, isString := attrs[AttrClientUUIDKind].(string); isString && (k == ClientUUIDKindOffline || k == ClientUUIDKindOther) {
+			kind = &k
+		} else {
+			dropped = append(dropped, ReasonInvalidClientUUIDKind)
+		}
+	}
+	return uuid, kind, dropped
+}
+
+// normalizeUUID returns s in lower case when it has the 8-4-4-4-12 hexadecimal form, in either case.
+func normalizeUUID(s string) (string, bool) {
+	if len(s) != 36 {
+		return "", false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return "", false
+			}
+		default:
+			if !isHexDigit(c) {
+				return "", false
+			}
+		}
+	}
+	return strings.ToLower(s), true
+}
+
+func isHexDigit(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
 
 // knownEvent reports whether the event name is one of the Lanius event names.

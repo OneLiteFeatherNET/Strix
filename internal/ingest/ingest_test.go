@@ -570,3 +570,100 @@ func TestCycleLogsTheBehindAlertOnceWhileBehind(t *testing.T) {
 		}
 	}
 }
+
+const (
+	identityUUID      = "1a2b3c4d-1111-4222-8333-444455556666"
+	identityOtherUUID = "9e8d7c6b-1111-4222-8333-444455556666"
+)
+
+func TestCycleCountsDroppedClientUUIDByReasonWithoutLoggingIt(t *testing.T) {
+	logs := &syncBuffer{}
+	lk := pages([]loki.Entry{line(ago(100*time.Second), ingest.EventLogin, map[string]any{
+		ingest.AttrClientUUID:     "marker-not-a-uuid",
+		ingest.AttrClientUUIDKind: "offline",
+	})})
+	ing := ingest.New(ingest.Options{
+		Clock:  clock.NewFake(base),
+		Logger: slog.New(slog.NewJSONHandler(logs, nil)),
+	}, storetest.NewMemory(), lk, fixedLeader{held: true})
+
+	res := runCycle(t, ing)
+	if res.Dropped[ingest.ReasonInvalidClientUUID] != 1 {
+		t.Errorf("Dropped[%s] = %d, want 1", ingest.ReasonInvalidClientUUID, res.Dropped[ingest.ReasonInvalidClientUUID])
+	}
+	if res.Inserted != 1 {
+		t.Errorf("Inserted = %d, want the line stored", res.Inserted)
+	}
+	if strings.Contains(logs.String(), "marker-not-a-uuid") {
+		t.Error("log output contains the dropped client UUID")
+	}
+}
+
+func TestCycleKeepsTheLoginNameOfTheLastLineThatCarriesOne(t *testing.T) {
+	st := storetest.NewMemory()
+	lk := pages([]loki.Entry{
+		line(ago(100*time.Second), ingest.EventLogin, map[string]any{ingest.AttrUsername: "steve"}),
+		line(ago(90*time.Second), ingest.EventLogin, map[string]any{ingest.AttrUsername: ""}),
+	})
+	runCycle(t, newIngester(lk, st, ingest.Options{}))
+
+	name := sessionOfAddress(t, st, addrA).Username
+	if name == nil || *name != "" {
+		t.Errorf("Username = %v, want the empty string from the later line", name)
+	}
+}
+
+func TestCycleKeepsTheLoginNameWhenALaterLineHasNoName(t *testing.T) {
+	st := storetest.NewMemory()
+	lk := pages([]loki.Entry{
+		line(ago(100*time.Second), ingest.EventLogin, map[string]any{ingest.AttrUsername: "steve"}),
+		line(ago(90*time.Second), ingest.EventChat, nil),
+	})
+	runCycle(t, newIngester(lk, st, ingest.Options{}))
+
+	name := sessionOfAddress(t, st, addrA).Username
+	if name == nil || *name != "steve" {
+		t.Errorf("Username = %v, want steve", name)
+	}
+}
+
+func TestCycleKeepsClientIdentityOfALaterLineWithoutIdentity(t *testing.T) {
+	st := storetest.NewMemory()
+	lk := pages([]loki.Entry{
+		line(ago(100*time.Second), ingest.EventLogin, map[string]any{
+			ingest.AttrClientUUID:     identityUUID,
+			ingest.AttrClientUUIDKind: "offline",
+		}),
+		line(ago(90*time.Second), ingest.EventChat, nil),
+	})
+	runCycle(t, newIngester(lk, st, ingest.Options{}))
+
+	s := sessionOfAddress(t, st, addrA)
+	if s.ClientUUIDPrefix == nil || *s.ClientUUIDPrefix != "1a2b3c4d" {
+		t.Errorf("ClientUUIDPrefix = %v, want 1a2b3c4d", s.ClientUUIDPrefix)
+	}
+	if s.ClientUUIDKind == nil || *s.ClientUUIDKind != "offline" {
+		t.Errorf("ClientUUIDKind = %v, want offline", s.ClientUUIDKind)
+	}
+}
+
+func TestCycleReplacesClientUUIDAndKindTogetherByTheLaterLine(t *testing.T) {
+	st := storetest.NewMemory()
+	lk := pages([]loki.Entry{
+		line(ago(100*time.Second), ingest.EventLogin, map[string]any{
+			ingest.AttrClientUUID:     identityUUID,
+			ingest.AttrClientUUIDKind: "offline",
+		}),
+		// The later line carries a UUID without a kind: the earlier kind must not survive.
+		line(ago(90*time.Second), ingest.EventLogin, map[string]any{ingest.AttrClientUUID: identityOtherUUID}),
+	})
+	runCycle(t, newIngester(lk, st, ingest.Options{}))
+
+	s := sessionOfAddress(t, st, addrA)
+	if s.ClientUUIDPrefix == nil || *s.ClientUUIDPrefix != "9e8d7c6b" {
+		t.Errorf("ClientUUIDPrefix = %v, want 9e8d7c6b", s.ClientUUIDPrefix)
+	}
+	if s.ClientUUIDKind != nil {
+		t.Errorf("ClientUUIDKind = %q, want nil from the later line", *s.ClientUUIDKind)
+	}
+}

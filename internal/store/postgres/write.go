@@ -31,15 +31,17 @@ ON CONFLICT (ip) DO UPDATE SET
   as_org  = COALESCE(EXCLUDED.as_org, bots.as_org),
   country = COALESCE(EXCLUDED.country, bots.country)`
 
+	// The client identity is written as a pair: a session update with a UUID replaces the kind too, and
+	// an update without one keeps both. The kind is NULL whenever the UUID is NULL (the migration checks it).
 	upsertSessionsSQL = `
 INSERT INTO sessions (session_id, ip, started_at, ended_at, duration_ms, protocol_version, intent,
-                      server_address, username, brand, stage)
+                      server_address, username, brand, stage, client_uuid, client_uuid_kind)
 SELECT x.session_id, x.ip, x.started_at, x.ended_at, x.duration_ms, x.protocol_version, x.intent,
-       x.server_address, x.username, x.brand, x.stage
+       x.server_address, x.username, x.brand, x.stage, x.client_uuid, x.client_uuid_kind
 FROM unnest($1::uuid[], $2::inet[], $3::timestamptz[], $4::timestamptz[], $5::integer[], $6::text[],
-            $7::text[], $8::text[], $9::text[], $10::text[], $11::smallint[])
+            $7::text[], $8::text[], $9::text[], $10::text[], $11::smallint[], $12::uuid[], $13::text[])
   AS x (session_id, ip, started_at, ended_at, duration_ms, protocol_version, intent,
-        server_address, username, brand, stage)
+        server_address, username, brand, stage, client_uuid, client_uuid_kind)
 ON CONFLICT (session_id) DO UPDATE SET
   started_at       = LEAST(sessions.started_at, EXCLUDED.started_at),
   ended_at         = COALESCE(EXCLUDED.ended_at, sessions.ended_at),
@@ -49,6 +51,9 @@ ON CONFLICT (session_id) DO UPDATE SET
   server_address   = COALESCE(EXCLUDED.server_address, sessions.server_address),
   username         = COALESCE(EXCLUDED.username, sessions.username),
   brand            = COALESCE(EXCLUDED.brand, sessions.brand),
+  client_uuid      = COALESCE(EXCLUDED.client_uuid, sessions.client_uuid),
+  client_uuid_kind = CASE WHEN EXCLUDED.client_uuid IS NOT NULL
+                          THEN EXCLUDED.client_uuid_kind ELSE sessions.client_uuid_kind END,
   stage            = GREATEST(sessions.stage, EXCLUDED.stage)
 WHERE EXCLUDED.started_at < sessions.started_at
    OR (EXCLUDED.ended_at IS NOT NULL AND EXCLUDED.ended_at IS DISTINCT FROM sessions.ended_at)
@@ -58,6 +63,8 @@ WHERE EXCLUDED.started_at < sessions.started_at
    OR (EXCLUDED.server_address IS NOT NULL AND EXCLUDED.server_address IS DISTINCT FROM sessions.server_address)
    OR (EXCLUDED.username IS NOT NULL AND EXCLUDED.username IS DISTINCT FROM sessions.username)
    OR (EXCLUDED.brand IS NOT NULL AND EXCLUDED.brand IS DISTINCT FROM sessions.brand)
+   OR (EXCLUDED.client_uuid IS NOT NULL AND EXCLUDED.client_uuid IS DISTINCT FROM sessions.client_uuid)
+   OR (EXCLUDED.client_uuid_kind IS NOT NULL AND EXCLUDED.client_uuid_kind IS DISTINCT FROM sessions.client_uuid_kind)
    OR EXCLUDED.stage > sessions.stage
 RETURNING ip`
 
@@ -258,6 +265,8 @@ func upsertSessions(ctx context.Context, q querier, sessions []store.SessionUpda
 	usernames := make([]*string, n)
 	brands := make([]*string, n)
 	stages := make([]int16, n)
+	clientUUIDs := make([]*string, n)
+	clientUUIDKinds := make([]*string, n)
 	for i, u := range sessions {
 		ids[i] = u.SessionID
 		ips[i] = u.IP
@@ -273,9 +282,11 @@ func upsertSessions(ctx context.Context, q querier, sessions []store.SessionUpda
 		usernames[i] = u.Username
 		brands[i] = u.Brand
 		stages[i] = int16(u.Stage)
+		clientUUIDs[i] = u.ClientUUID
+		clientUUIDKinds[i] = u.ClientUUIDKind
 	}
 	rows, err := q.Query(ctx, upsertSessionsSQL, ids, ips, started, ended, durations, protocols,
-		intents, servers, usernames, brands, stages)
+		intents, servers, usernames, brands, stages, clientUUIDs, clientUUIDKinds)
 	if err != nil {
 		return nil, fmt.Errorf("store: upsert sessions: %w", err)
 	}
