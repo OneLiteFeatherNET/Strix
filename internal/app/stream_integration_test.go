@@ -55,7 +55,7 @@ func TestStreamDeliversABotChangeFromTheDatabase(t *testing.T) {
 	src := connectedSource{NotifySource: postgres.NewNotifySource(dsn), connected: make(chan struct{})}
 	listener := activity.NewListener(activity.ListenerOptions{
 		Source: src,
-		Loader: api.NewBotLoader(st),
+		Loader: api.NewBotLoader(st, nil, api.RateLimitView{}),
 		Broker: broker,
 		Logger: slog.New(slog.DiscardHandler),
 	})

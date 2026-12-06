@@ -89,9 +89,10 @@ func TestStatisticsKeysMatchContract(t *testing.T) {
 	top := decodeAny(t, okBody(t, get(t, h.h, "/v1/stats?range=7d")))
 
 	requireKeys(t, "statistics", top, "generatedAt", "range", "totals", "series",
-		"topCountries", "topClientBrands", "topCommands", "protocolVersions", "payloadKinds")
+		"topCountries", "topClientBrands", "topCommands", "protocolVersions", "payloadKinds",
+		"rateLimitedSources", "peakBitsPerSecond", "linkCapacityBitsPerSecond", "trafficBasis")
 	requireKeys(t, "totals", nested(t, top, "totals"), "handshakes", "statusPings", "loginAttempts",
-		"commands", "chatMessages", "payloads", "uniqueSources")
+		"commands", "chatMessages", "payloads", "uniqueSources", "bytesIn", "bytesOut")
 	series := nested(t, top, "series")
 	requireKeys(t, "series", series, "step", "points")
 	requireKeys(t, "series point", objectAt(t, series, "points"), "t", "statusPings", "logins")
@@ -126,7 +127,7 @@ func TestBotListKeysMatchContract(t *testing.T) {
 
 	requireKeys(t, "bot list", top, "generatedAt", "items", "nextCursor")
 	requireKeys(t, "bot item", objectAt(t, top, "items"), "ip", "asn", "asOrg", "country", "firstSeen",
-		"lastSeen", "sessions", "maxStage", "lastBrand", "usernames")
+		"lastSeen", "sessions", "maxStage", "lastBrand", "usernames", "rateLimited", "rateLimitedSince", "rateLimitedUntil", "rateLimitOffenses", "bytesIn", "bytesOut")
 }
 
 func TestBotDetailKeysMatchContract(t *testing.T) {
@@ -136,11 +137,11 @@ func TestBotDetailKeysMatchContract(t *testing.T) {
 	top := decodeAny(t, okBody(t, get(t, h.h, "/v1/bots/203.0.113.7")))
 
 	requireKeys(t, "bot detail", top, "generatedAt", "ip", "asn", "asOrg", "country", "firstSeen",
-		"lastSeen", "sessions", "maxStage", "lastBrand", "usernames", "recentSessions")
+		"lastSeen", "sessions", "maxStage", "lastBrand", "usernames", "rateLimited", "rateLimitedSince", "rateLimitedUntil", "rateLimitOffenses", "bytesIn", "bytesOut", "recentSessions")
 	session := objectAt(t, top, "recentSessions")
 	requireKeys(t, "session item", session, "sessionId", "startedAt", "endedAt", "durationMs",
 		"protocolVersion", "intent", "serverAddress", "username", "brand", "clientUuid", "clientUuidKind",
-		"stage", "events")
+		"stage", "bytesIn", "bytesOut", "events")
 	requireKeys(t, "event item", objectAt(t, session, "events"), "t", "event", "command", "text",
 		"payloadKind", "payloadSource")
 }
@@ -154,7 +155,7 @@ func TestActivityItemKeysMatchContract(t *testing.T) {
 	requireKeys(t, "activity", top, "generatedAt", "items")
 	requireKeys(t, "activity item", objectAt(t, top, "items"), "sessionId", "startedAt", "endedAt",
 		"durationMs", "protocolVersion", "intent", "serverAddress", "username", "brand", "clientUuid",
-		"clientUuidKind", "stage", "ip", "country", "asn", "asOrg")
+		"clientUuidKind", "stage", "bytesIn", "bytesOut", "ip", "country", "asn", "asOrg")
 }
 
 func TestAbsentSessionValuesAreNullNotOmitted(t *testing.T) {

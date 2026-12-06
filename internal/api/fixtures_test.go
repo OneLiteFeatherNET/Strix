@@ -114,12 +114,12 @@ func (s *spyStore) lastGroupFilter() store.GroupFilter {
 }
 
 // BotDetail implements store.Store.
-func (s *spyStore) BotDetail(ctx context.Context, ip netip.Addr, sessionLimit, eventLimit int) (store.BotDetail, bool, error) {
+func (s *spyStore) BotDetail(ctx context.Context, ip netip.Addr, sessionLimit, eventLimit int, w store.OffenseWindow) (store.BotDetail, bool, error) {
 	s.detailCalls.Add(1)
 	if s.fail != nil {
 		return store.BotDetail{}, false, s.fail
 	}
-	return s.Store.BotDetail(ctx, ip, sessionLimit, eventLimit)
+	return s.Store.BotDetail(ctx, ip, sessionLimit, eventLimit, w)
 }
 
 // Activity implements store.Store.
@@ -232,6 +232,8 @@ type fixtureSession struct {
 	clientKind *string
 	ended      *time.Time
 	duration   *int32
+	bytesIn    *int64
+	bytesOut   *int64
 	geo        *store.Geo
 	events     []fixtureEvent
 }
@@ -265,6 +267,8 @@ func writeSession(t *testing.T, st store.Store, fs fixtureSession) {
 		StartedAt:       fs.started,
 		EndedAt:         fs.ended,
 		DurationMs:      fs.duration,
+		BytesIn:         fs.bytesIn,
+		BytesOut:        fs.bytesOut,
 		ProtocolVersion: fs.protocol,
 		Intent:          fs.intent,
 		ServerAddress:   fs.server,

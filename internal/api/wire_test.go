@@ -23,6 +23,13 @@ type botJSON struct {
 	MaxStage  *string  `json:"maxStage"`
 	LastBrand *string  `json:"lastBrand"`
 	Usernames []string `json:"usernames"`
+
+	RateLimited       bool    `json:"rateLimited"`
+	RateLimitedSince  *string `json:"rateLimitedSince"`
+	RateLimitedUntil  *string `json:"rateLimitedUntil"`
+	RateLimitOffenses int     `json:"rateLimitOffenses"`
+	BytesIn           *int64  `json:"bytesIn"`
+	BytesOut          *int64  `json:"bytesOut"`
 }
 
 // botListBody is the response of GET /v1/bots.
@@ -53,6 +60,8 @@ type sessionJSON struct {
 	ClientUUID      *string     `json:"clientUuid"`
 	ClientUUIDKind  *string     `json:"clientUuidKind"`
 	Stage           *string     `json:"stage"`
+	BytesIn         *int64      `json:"bytesIn"`
+	BytesOut        *int64      `json:"bytesOut"`
 	Events          []eventJSON `json:"events"`
 }
 

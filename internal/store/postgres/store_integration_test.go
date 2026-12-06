@@ -96,7 +96,7 @@ func TestBotDetailTreatsSuppressedAddressAsUnknown(t *testing.T) {
 	seedTwoBots(t, f)
 	suppressDirectly(t, f, addr(1))
 
-	_, ok, err := f.st.BotDetail(t.Context(), addr(1), 20, 200)
+	_, ok, err := f.st.BotDetail(t.Context(), addr(1), 20, 200, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotDetail: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestBotDetailReturnsNewestSessionsWithEventsInTimeOrder(t *testing.T) {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
-	detail, ok, err := f.st.BotDetail(t.Context(), addr(1), 1, 1)
+	detail, ok, err := f.st.BotDetail(t.Context(), addr(1), 1, 1, store.OffenseWindow{})
 	if err != nil || !ok {
 		t.Fatalf("BotDetail = ok %v, err %v", ok, err)
 	}
@@ -379,7 +379,7 @@ func TestRetainDeletesOldRowsAndRecomputesTheKeptBot(t *testing.T) {
 	if res.Events != 1 || res.Sessions != 1 || res.Bots != 0 {
 		t.Fatalf("RetentionResult = %+v, want one event and one session removed and the bot kept", res)
 	}
-	detail, ok, err := f.st.BotDetail(t.Context(), addr(1), 20, 200)
+	detail, ok, err := f.st.BotDetail(t.Context(), addr(1), 20, 200, store.OffenseWindow{})
 	if err != nil || !ok {
 		t.Fatalf("BotDetail after retention = ok %v, err %v", ok, err)
 	}

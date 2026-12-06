@@ -92,6 +92,9 @@ func (s *Store) ListBots(ctx context.Context, f store.BotFilter) ([]store.BotRow
 	}
 	// Each session filter is its own EXISTS: the filters are evaluated over the sessions of the bot
 	// independently, as the honeypot-stats-api spec requires.
+	if f.RateLimited {
+		conds = append(conds, "EXISTS (SELECT 1 FROM rate_limit_offenses o WHERE o.ip = b.ip AND o.released_at IS NULL AND o.ban_until > "+placeholder(f.Window.Now.UTC())+")")
+	}
 	if f.Protocol != "" {
 		conds = append(conds, "EXISTS (SELECT 1 FROM sessions s WHERE s.ip = b.ip AND s.protocol_version = "+placeholder(f.Protocol)+")")
 	}
@@ -123,13 +126,16 @@ func (s *Store) ListBots(ctx context.Context, f store.BotFilter) ([]store.BotRow
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: list bots: %w", err)
 	}
+	if err := decorateBots(ctx, s.pool, out, f.Window); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
 // BotsByAddress returns the public bots among ips in one query, in no particular order. Suppressed
 // addresses and addresses without a bot row are absent. Each row carries the client identity of the
 // bot's most recent session with a UUID, from a lateral join of the same query.
-func (s *Store) BotsByAddress(ctx context.Context, ips []netip.Addr) ([]store.BotRow, error) {
+func (s *Store) BotsByAddress(ctx context.Context, ips []netip.Addr, w store.OffenseWindow) ([]store.BotRow, error) {
 	if len(ips) == 0 {
 		return nil, nil
 	}
@@ -162,12 +168,15 @@ WHERE b.ip = ANY($1::inet[]) AND ` + notSuppressed
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: bots by address: %w", err)
 	}
+	if err := decorateBots(ctx, s.pool, out, w); err != nil {
+		return nil, err
+	}
 	return out, nil
 }
 
 // BotDetail returns one bot with up to sessionLimit sessions, newest first, and up to eventLimit
 // events of each session in time order. ok is false when the address is unknown or suppressed.
-func (s *Store) BotDetail(ctx context.Context, ip netip.Addr, sessionLimit, eventLimit int) (store.BotDetail, bool, error) {
+func (s *Store) BotDetail(ctx context.Context, ip netip.Addr, sessionLimit, eventLimit int, w store.OffenseWindow) (store.BotDetail, bool, error) {
 	if !ip.IsValid() {
 		return store.BotDetail{}, false, errors.New("store: bot detail needs a valid address")
 	}
@@ -190,6 +199,11 @@ func (s *Store) BotDetail(ctx context.Context, ip netip.Addr, sessionLimit, even
 	if err != nil {
 		return store.BotDetail{}, false, fmt.Errorf("store: read bot: %w", err)
 	}
+	bots := []store.BotRow{bot}
+	if err := decorateBots(ctx, tx, bots, w); err != nil {
+		return store.BotDetail{}, false, err
+	}
+	bot = bots[0]
 
 	sessions, err := botSessions(ctx, tx, ip, sessionLimit, eventLimit)
 	if err != nil {
@@ -275,7 +289,7 @@ func scanSessionWithEvent(r scanner, evTime **time.Time, evKind, evCommand, evTe
 	)
 	err := r.Scan(&id, &v.StartedAt, &v.EndedAt, &v.DurationMs, &v.ProtocolVersion, &v.Intent,
 		&v.ServerAddress, &v.Username, &v.Brand, &stage, &v.ClientUUIDPrefix, &v.ClientUUIDKind,
-		evTime, evKind, evCommand, evText, evPKind, evPSource)
+		&v.BytesIn, &v.BytesOut, evTime, evKind, evCommand, evText, evPKind, evPSource)
 	if err != nil {
 		return "", store.SessionView{}, err
 	}
@@ -327,7 +341,8 @@ LIMIT $1`
 		)
 		err := rows.Scan(&ip, &row.Country, &row.ASN, &row.ASOrg,
 			&id, &sv.StartedAt, &sv.EndedAt, &sv.DurationMs, &sv.ProtocolVersion, &sv.Intent,
-			&sv.ServerAddress, &sv.Username, &sv.Brand, &stage, &sv.ClientUUIDPrefix, &sv.ClientUUIDKind)
+			&sv.ServerAddress, &sv.Username, &sv.Brand, &stage, &sv.ClientUUIDPrefix, &sv.ClientUUIDKind,
+			&sv.BytesIn, &sv.BytesOut)
 		if err != nil {
 			return nil, fmt.Errorf("store: scan activity: %w", err)
 		}

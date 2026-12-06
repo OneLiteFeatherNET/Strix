@@ -12,8 +12,9 @@ import (
 )
 
 // recomputeBotsSQL sets the derived fields of the given bots from their sessions and events: the
-// first start, the last event, the session count, the furthest stage, the last brand and the 20 most
-// recent distinct usernames, most recent first. Bots without sessions are left alone.
+// first start, the last event, the session count, the furthest stage, the last brand, the 20 most
+// recent distinct usernames, most recent first, and the byte sums of the sessions. Bots without
+// sessions are left alone.
 const recomputeBotsSQL = `
 UPDATE bots AS b
 SET first_seen = d.first_seen,
@@ -21,7 +22,9 @@ SET first_seen = d.first_seen,
     sessions   = d.sessions,
     max_stage  = d.max_stage,
     last_brand = d.last_brand,
-    usernames  = d.usernames
+    usernames  = d.usernames,
+    bytes_in   = d.bytes_in,
+    bytes_out  = d.bytes_out
 FROM (
   SELECT ids.ip,
          agg.first_seen,
@@ -42,12 +45,16 @@ FROM (
              LIMIT 20
            ) u
            ORDER BY u.last_used DESC, u.username
-         ) AS usernames
+         ) AS usernames,
+         agg.bytes_in,
+         agg.bytes_out
   FROM unnest($1::inet[]) AS ids (ip)
   CROSS JOIN LATERAL (
     SELECT min(s.started_at) AS first_seen,
            count(*)::integer AS sessions,
-           max(s.stage) AS max_stage
+           max(s.stage) AS max_stage,
+           sum(s.bytes_in)::bigint AS bytes_in,
+           sum(s.bytes_out)::bigint AS bytes_out
     FROM sessions s
     WHERE s.ip = ids.ip
   ) agg
@@ -69,6 +76,14 @@ WHERE session_id IN (
   SELECT s.session_id FROM sessions s
   WHERE s.started_at < $1
     AND NOT EXISTS (SELECT 1 FROM events e WHERE e.session_id = s.session_id)
+  LIMIT $2)
+RETURNING ip`
+
+	deleteOffensesChunkSQL = `
+DELETE FROM rate_limit_offenses
+WHERE id IN (
+  SELECT o.id FROM rate_limit_offenses o
+  WHERE COALESCE(o.released_at, o.ban_until) < $1
   LIMIT $2)
 RETURNING ip`
 
@@ -127,6 +142,16 @@ func (s *Store) Retain(ctx context.Context, cutoff time.Time, chunk int) (store.
 			return res, err
 		}
 		res.Sessions += n
+		if n < int64(chunk) {
+			break
+		}
+	}
+	for {
+		n, err := s.retainChunk(ctx, deleteOffensesChunkSQL, cutoff, chunk)
+		if err != nil {
+			return res, err
+		}
+		res.Offenses += n
 		if n < int64(chunk) {
 			break
 		}

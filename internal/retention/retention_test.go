@@ -65,7 +65,7 @@ func TestSweepKeepsAnEventOf364DaysAndDeletesAnEventOf366Days(t *testing.T) {
 		t.Errorf("deleted events, sessions, bots = %d, %d, %d; want 1, 1, 0", res.Events, res.Sessions, res.Bots)
 	}
 
-	detail, ok, err := st.BotDetail(ctx, ip, 20, 200)
+	detail, ok, err := st.BotDetail(ctx, ip, 20, 200, store.OffenseWindow{})
 	if err != nil || !ok {
 		t.Fatalf("BotDetail: ok %v, err %v", ok, err)
 	}
@@ -102,10 +102,10 @@ func TestSweepRemovesBotsWithoutRemainingSessions(t *testing.T) {
 	if res.Bots != 1 {
 		t.Errorf("deleted bots = %d, want 1", res.Bots)
 	}
-	if _, ok, _ := st.BotDetail(ctx, gone, 20, 200); ok {
+	if _, ok, _ := st.BotDetail(ctx, gone, 20, 200, store.OffenseWindow{}); ok {
 		t.Error("the bot without retained sessions is still stored")
 	}
-	if _, ok, _ := st.BotDetail(ctx, kept, 20, 200); !ok {
+	if _, ok, _ := st.BotDetail(ctx, kept, 20, 200, store.OffenseWindow{}); !ok {
 		t.Error("the bot with a recent session was deleted")
 	}
 }

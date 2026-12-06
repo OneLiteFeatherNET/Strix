@@ -14,7 +14,13 @@
       "usernames": [
         "alex",
         "steve"
-      ]
+      ],
+      "rateLimited": false,
+      "rateLimitedSince": null,
+      "rateLimitedUntil": null,
+      "rateLimitOffenses": 0,
+      "bytesIn": null,
+      "bytesOut": null
     },
     {
       "ip": "198.51.100.9",
@@ -26,7 +32,13 @@
       "sessions": 1,
       "maxStage": "ping",
       "lastBrand": null,
-      "usernames": []
+      "usernames": [],
+      "rateLimited": false,
+      "rateLimitedSince": null,
+      "rateLimitedUntil": null,
+      "rateLimitOffenses": 0,
+      "bytesIn": null,
+      "bytesOut": null
     },
     {
       "ip": "192.0.2.44",
@@ -38,7 +50,13 @@
       "sessions": 1,
       "maxStage": "payload",
       "lastBrand": null,
-      "usernames": []
+      "usernames": [],
+      "rateLimited": false,
+      "rateLimitedSince": null,
+      "rateLimitedUntil": null,
+      "rateLimitOffenses": 0,
+      "bytesIn": null,
+      "bytesOut": null
     }
   ],
   "nextCursor": null

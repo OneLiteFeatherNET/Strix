@@ -297,7 +297,7 @@ func TestStreamDataIsTheBotListItemByteForByte(t *testing.T) {
 	seedStreamBot(t, h.st, ip)
 
 	// The loader of the stream and the bot list encode the item the same way.
-	items, err := api.NewBotLoader(h.st).LoadBots(t.Context(), []netip.Addr{ip})
+	items, err := api.NewBotLoader(h.st, nil, api.RateLimitView{}).LoadBots(t.Context(), []netip.Addr{ip})
 	if err != nil {
 		t.Fatalf("LoadBots: %v", err)
 	}

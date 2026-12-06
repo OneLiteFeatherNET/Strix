@@ -75,6 +75,12 @@ func RunContract(t *testing.T, newStore func(t *testing.T) store.Store) {
 		{"Retain in chunks of one row gives the same result", checkRetainInChunksOfOneRow},
 	}
 	cases = append(cases, groupCases...)
+	for _, c := range offenseCases {
+		cases = append(cases, struct {
+			name string
+			run  func(t *testing.T, s store.Store)
+		}{c.name, c.run})
+	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			c.run(t, newStore(t))
@@ -213,7 +219,7 @@ func mustList(t *testing.T, s store.Store, f store.BotFilter) []store.BotRow {
 
 func mustDetail(t *testing.T, s store.Store, ip netip.Addr, sessionLimit, eventLimit int) store.BotDetail {
 	t.Helper()
-	detail, ok, err := s.BotDetail(context.Background(), ip, sessionLimit, eventLimit)
+	detail, ok, err := s.BotDetail(context.Background(), ip, sessionLimit, eventLimit, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotDetail(%s): %v", ip, err)
 	}
@@ -869,7 +875,7 @@ func checkDetailKeepsInsertionOrderForEqualTimes(t *testing.T, s store.Store) {
 }
 
 func checkDetailReportsUnknownAddress(t *testing.T, s store.Store) {
-	_, ok, err := s.BotDetail(context.Background(), netip.MustParseAddr("192.0.2.200"), 10, 10)
+	_, ok, err := s.BotDetail(context.Background(), netip.MustParseAddr("192.0.2.200"), 10, 10, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotDetail: %v", err)
 	}
@@ -1012,7 +1018,7 @@ func checkSuppressedAbsentFromDetail(t *testing.T, s store.Store) {
 	x, _ := seedSuppressFixture(t, s, fixtureNow())
 	mustSuppress(t, s, x, "operator request")
 
-	_, ok, err := s.BotDetail(context.Background(), x, 10, 10)
+	_, ok, err := s.BotDetail(context.Background(), x, 10, 10, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotDetail: %v", err)
 	}

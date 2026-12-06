@@ -33,6 +33,8 @@ type Memory struct {
 	dedup      map[string]struct{}
 	bots       map[netip.Addr]store.BotRow
 	suppressed map[netip.Addr]string // address to reason; the reason is kept and never returned
+	offenses   []store.Offense       // rate-limit offenses, insertion order
+	offenseSeq int64
 }
 
 // sessionRow is a stored session. Its view never carries events.
@@ -50,7 +52,10 @@ type storedEvent struct {
 	view      store.EventView
 }
 
-var _ store.Store = (*Memory)(nil)
+var (
+	_ store.Store         = (*Memory)(nil)
+	_ store.OffenseLedger = (*Memory)(nil)
+)
 
 // NewMemory returns an empty store.
 func NewMemory() *Memory {
@@ -208,6 +213,9 @@ func (m *Memory) ListBots(_ context.Context, f store.BotFilter) ([]store.BotRow,
 		if position != nil && order(*position, bot, f.Sort) >= 0 {
 			continue
 		}
+		if f.RateLimited && m.activeBan(ip, f.Window.Now) == nil {
+			continue
+		}
 		rows = append(rows, bot)
 	}
 	slices.SortFunc(rows, func(a, b store.BotRow) int { return order(a, b, f.Sort) })
@@ -216,12 +224,13 @@ func (m *Memory) ListBots(_ context.Context, f store.BotFilter) ([]store.BotRow,
 	}
 	for i := range rows {
 		rows[i] = cloneBot(rows[i])
+		m.decorate(&rows[i], f.Window)
 	}
 	return rows, nil
 }
 
 // BotsByAddress returns the public bots among ips, in the order of ips.
-func (m *Memory) BotsByAddress(_ context.Context, ips []netip.Addr) ([]store.BotRow, error) {
+func (m *Memory) BotsByAddress(_ context.Context, ips []netip.Addr, w store.OffenseWindow) ([]store.BotRow, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []store.BotRow
@@ -232,6 +241,7 @@ func (m *Memory) BotsByAddress(_ context.Context, ips []netip.Addr) ([]store.Bot
 		}
 		bot = cloneBot(bot)
 		bot.ClientUUIDPrefix, bot.ClientUUIDKind = latestClientIdentity(m.sessionsOf(ip))
+		m.decorate(&bot, w)
 		out = append(out, bot)
 	}
 	return out, nil
@@ -472,7 +482,7 @@ func int32Ref(v int32) *int32 { return &v }
 
 // BotDetail returns one bot with its newest sessions, each with its earliest events. ok is false
 // for an unknown or suppressed address.
-func (m *Memory) BotDetail(_ context.Context, ip netip.Addr, sessionLimit, eventLimit int) (store.BotDetail, bool, error) {
+func (m *Memory) BotDetail(_ context.Context, ip netip.Addr, sessionLimit, eventLimit int, w store.OffenseWindow) (store.BotDetail, bool, error) {
 	if sessionLimit < 0 || eventLimit < 0 {
 		return store.BotDetail{}, false, fmt.Errorf("storetest: negative limit")
 	}
@@ -491,7 +501,9 @@ func (m *Memory) BotDetail(_ context.Context, ip netip.Addr, sessionLimit, event
 	for _, s := range sessions {
 		views = append(views, cloneSession(s.view, m.eventsOf(s.view.SessionID, eventLimit)))
 	}
-	return store.BotDetail{Bot: cloneBot(bot), Sessions: views}, true, nil
+	detail := cloneBot(bot)
+	m.decorate(&detail, w)
+	return store.BotDetail{Bot: detail, Sessions: views}, true, nil
 }
 
 // Activity returns the newest sessions of all visible bots, newest first, without events.
@@ -571,6 +583,15 @@ func (m *Memory) Retain(_ context.Context, cutoff time.Time, chunk int) (store.R
 			res.Bots++
 		}
 	}
+	kept := m.offenses[:0]
+	for _, o := range m.offenses {
+		if offenseEnd(o).Before(cutoff) {
+			res.Offenses++
+			continue
+		}
+		kept = append(kept, o)
+	}
+	m.offenses = kept
 	return res, nil
 }
 
@@ -637,6 +658,8 @@ func (m *Memory) upsertSession(su store.SessionUpdate) netip.Addr {
 	setIfSet(&v.ServerAddress, su.ServerAddress)
 	setIfSet(&v.Username, su.Username)
 	setIfSet(&v.Brand, su.Brand)
+	setIfSet(&v.BytesIn, su.BytesIn)
+	setIfSet(&v.BytesOut, su.BytesOut)
 	if su.ClientUUID != nil {
 		// The kind belongs to the UUID of its update, so both are replaced together.
 		row.clientUUID = copyPtr(su.ClientUUID)
@@ -678,6 +701,7 @@ func (m *Memory) refreshBot(ip netip.Addr) bool {
 	}
 	bot.Usernames = recentUsernames(sessions)
 	bot.LastSeen = m.lastSeenOf(ip, sessions[0].view.StartedAt)
+	bot.BytesIn, bot.BytesOut = sumBytes(sessions)
 	m.bots[ip] = bot
 	return true
 }
@@ -911,6 +935,12 @@ func cloneBot(b store.BotRow) store.BotRow {
 	b.Usernames = slices.Clone(b.Usernames)
 	b.ClientUUIDPrefix = copyPtr(b.ClientUUIDPrefix)
 	b.ClientUUIDKind = copyPtr(b.ClientUUIDKind)
+	b.BytesIn = copyPtr(b.BytesIn)
+	b.BytesOut = copyPtr(b.BytesOut)
+	if b.ActiveBan != nil {
+		ban := *b.ActiveBan
+		b.ActiveBan = &ban
+	}
 	return b
 }
 
@@ -925,6 +955,8 @@ func cloneSession(v store.SessionView, events []store.EventView) store.SessionVi
 	v.Brand = copyPtr(v.Brand)
 	v.ClientUUIDPrefix = copyPtr(v.ClientUUIDPrefix)
 	v.ClientUUIDKind = copyPtr(v.ClientUUIDKind)
+	v.BytesIn = copyPtr(v.BytesIn)
+	v.BytesOut = copyPtr(v.BytesOut)
 	v.Events = events
 	return v
 }
@@ -936,4 +968,152 @@ func cloneEvent(v store.EventView) store.EventView {
 	v.PayloadKind = copyPtr(v.PayloadKind)
 	v.PayloadSource = copyPtr(v.PayloadSource)
 	return v
+}
+
+// sumBytes returns the sums of the byte counts of the sessions. A sum is nil when no session has a
+// value for it.
+func sumBytes(sessions []*sessionRow) (in, out *int64) {
+	var sumIn, sumOut int64
+	var anyIn, anyOut bool
+	for _, s := range sessions {
+		if s.view.BytesIn != nil {
+			sumIn += *s.view.BytesIn
+			anyIn = true
+		}
+		if s.view.BytesOut != nil {
+			sumOut += *s.view.BytesOut
+			anyOut = true
+		}
+	}
+	if anyIn {
+		in = &sumIn
+	}
+	if anyOut {
+		out = &sumOut
+	}
+	return in, out
+}
+
+// offenseEnd is the time that ends the relevance of an offense for retention: its release, or its
+// ban end while it is open.
+func offenseEnd(o store.Offense) time.Time {
+	if o.ReleasedAt != nil {
+		return *o.ReleasedAt
+	}
+	return o.BanUntil
+}
+
+// offensesOf returns the offenses of ip in insertion order.
+func (m *Memory) offensesOf(ip netip.Addr) []store.Offense {
+	var out []store.Offense
+	for _, o := range m.offenses {
+		if o.IP == ip {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+// activeBan returns the open offense of ip whose ban is after now, or nil.
+func (m *Memory) activeBan(ip netip.Addr, now time.Time) *store.ActiveBan {
+	for _, o := range m.offenses {
+		if o.IP == ip && o.ReleasedAt == nil && o.BanUntil.After(now) {
+			return &store.ActiveBan{DetectedAt: o.DetectedAt, BanUntil: o.BanUntil}
+		}
+	}
+	return nil
+}
+
+// decorate sets the rate-limit fields of a bot from its offenses inside the window.
+func (m *Memory) decorate(b *store.BotRow, w store.OffenseWindow) {
+	b.ActiveBan = m.activeBan(b.IP, w.Now)
+	b.Offenses = 0
+	for _, o := range m.offensesOf(b.IP) {
+		if o.DetectedAt.After(w.Since) {
+			b.Offenses++
+		}
+	}
+}
+
+// OpenOffenses returns the open offenses ordered by address.
+func (m *Memory) OpenOffenses(_ context.Context) ([]store.Offense, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []store.Offense
+	for _, o := range m.offenses {
+		if o.ReleasedAt == nil {
+			out = append(out, o)
+		}
+	}
+	slices.SortFunc(out, func(a, b store.Offense) int { return a.IP.Compare(b.IP) })
+	return out, nil
+}
+
+// ApplyOffenses releases the given offenses first, then records the new ones, as the store does in
+// one transaction.
+func (m *Memory) ApplyOffenses(_ context.Context, c store.OffenseChanges) ([]store.Offense, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	for _, rel := range c.Releases {
+		for i := range m.offenses {
+			if m.offenses[i].IP == rel.IP && m.offenses[i].ReleasedAt == nil {
+				at := microsecond(rel.At)
+				by := rel.By
+				m.offenses[i].ReleasedAt = &at
+				m.offenses[i].ReleasedBy = &by
+			}
+		}
+	}
+	var created []store.Offense
+	for _, op := range c.Opens {
+		detected := microsecond(op.DetectedAt)
+		var prior []time.Time
+		for _, o := range m.offensesOf(op.IP) {
+			prior = append(prior, o.DetectedAt)
+		}
+		n := c.Policy.NumberAt(prior, detected)
+		length := c.Policy.Duration(n)
+		if op.Fixed > 0 {
+			length = op.Fixed
+		}
+		m.offenseSeq++
+		o := store.Offense{
+			ID:            m.offenseSeq,
+			IP:            op.IP,
+			DetectedAt:    detected,
+			OffenseNumber: n,
+			BanUntil:      detected.Add(length),
+		}
+		m.offenses = append(m.offenses, o)
+		created = append(created, o)
+	}
+	return created, nil
+}
+
+// RateLimitedSources counts the public addresses with an open offense whose ban is active at now.
+func (m *Memory) RateLimitedSources(_ context.Context, now time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for _, o := range m.offenses {
+		if o.ReleasedAt == nil && o.BanUntil.After(now) && !m.isSuppressed(o.IP) {
+			n++
+		}
+	}
+	return n, nil
+}
+
+// TrafficSince sums the bytes of the public sessions that started at or after since.
+func (m *Memory) TrafficSince(_ context.Context, since time.Time) (store.Traffic, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var sessions []*sessionRow
+	for _, row := range m.sessions {
+		if !row.view.StartedAt.Before(microsecond(since)) && !m.isSuppressed(row.ip) {
+			sessions = append(sessions, row)
+		}
+	}
+	in, out := sumBytes(sessions)
+	return store.Traffic{BytesIn: in, BytesOut: out}, nil
 }

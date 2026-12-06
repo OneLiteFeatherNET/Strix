@@ -67,6 +67,11 @@ type Config struct {
 	// TrustedProxies are the networks whose CF-Connecting-IP header is believed. Default: loopback
 	// and the private ranges.
 	TrustedProxies []netip.Prefix
+	// RateLimit is the firewall connection and the ban policy. Disabled unless STRIX_OPNSENSE_URL is set.
+	RateLimit RateLimit
+	// LinkCapacityBitsPerSecond is the capacity of the honeypot link, reported by the statistics.
+	// Default 1000000000.
+	LinkCapacityBitsPerSecond int64
 }
 
 // Error reports an invalid setting. Variable names the environment variable, and Reason is a
@@ -168,6 +173,13 @@ func Load(lookup func(key string) (value string, present bool)) (Config, error) 
 			cfg.TrustedProxies = append(cfg.TrustedProxies, netip.MustParsePrefix(raw))
 		}
 	}
+
+	rl, capacity, err := loadRateLimit(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.RateLimit = rl
+	cfg.LinkCapacityBitsPerSecond = capacity
 
 	return cfg, nil
 }

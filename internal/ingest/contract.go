@@ -36,6 +36,8 @@ const (
 	AttrProtocolVersion = "lanius.protocol_version" // a JSON number
 	AttrServerAddress   = "lanius.server_address"   // address the client connected to
 	AttrDurationMs      = "lanius.duration_ms"      // a JSON number on disconnect records
+	AttrBytesIn         = "lanius.bytes_in"         // payload bytes received from the bot; disconnect records only
+	AttrBytesOut        = "lanius.bytes_out"        // payload bytes sent to the bot; disconnect records only
 
 	// Provisional attribute keys. Confirm them against the live contract before the code pull request.
 	AttrCountry       = "geo.country"           // two-letter country code

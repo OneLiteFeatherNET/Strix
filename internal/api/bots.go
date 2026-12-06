@@ -30,6 +30,8 @@ type botsQuery struct {
 	server   string      // "" for any; lower-case
 	limit    int
 	after    *store.Keyset // nil on the first page
+	// rateLimited keeps only the bots with an active ban; false for any.
+	rateLimited bool
 }
 
 // parseBotsQuery validates the query of GET /v1/bots. Unknown parameters are ignored; a repeated
@@ -137,6 +139,15 @@ func parseBotsQuery(raw string) (botsQuery, error) {
 	}
 	out.limit = limit
 
+	if v, present, err := single(q, "rate_limited"); err != nil {
+		return botsQuery{}, err
+	} else if present {
+		if v != "true" {
+			return botsQuery{}, paramError("rate_limited")
+		}
+		out.rateLimited = true
+	}
+
 	if v, present, err := single(q, "cursor"); err != nil {
 		return botsQuery{}, err
 	} else if present {
@@ -180,6 +191,9 @@ func (q botsQuery) cacheKey() string {
 	if q.server != "" {
 		v.Set("server", q.server)
 	}
+	if q.rateLimited {
+		v.Set("rate_limited", "true")
+	}
 	if q.after != nil {
 		v.Set("cursor", encodeCursor(q.sort, *q.after))
 	}
@@ -213,18 +227,24 @@ func (s *Server) handleBots(w http.ResponseWriter, r *http.Request) {
 // fetchBots reads one page of the bot list. It asks the store for one row more than the limit: the
 // extra row only tells whether a next page exists.
 func (s *Server) fetchBots(ctx context.Context, q botsQuery) (botListBody, error) {
+	if q.rateLimited && !s.rl.Enabled {
+		// No bot is rate-limited while the feature is off, so the store is not asked.
+		return botListBody{GeneratedAt: s.generatedAt(), Items: []botItem{}}, nil
+	}
 	rows, err := s.store.ListBots(ctx, store.BotFilter{
-		Sort:     q.sort,
-		Stage:    q.stage,
-		Country:  q.country,
-		Query:    q.query,
-		ASN:      q.asn,
-		Protocol: q.protocol,
-		Brand:    q.brand,
-		Username: q.username,
-		Server:   q.server,
-		After:    q.after,
-		Limit:    q.limit + 1,
+		RateLimited: q.rateLimited,
+		Window:      s.offenseWindow(),
+		Sort:        q.sort,
+		Stage:       q.stage,
+		Country:     q.country,
+		Query:       q.query,
+		ASN:         q.asn,
+		Protocol:    q.protocol,
+		Brand:       q.brand,
+		Username:    q.username,
+		Server:      q.server,
+		After:       q.after,
+		Limit:       q.limit + 1,
 	})
 	if err != nil {
 		return botListBody{}, err
@@ -236,8 +256,9 @@ func (s *Server) fetchBots(ctx context.Context, q botsQuery) (botListBody, error
 		next := encodeCursor(q.sort, keysetOf(q.sort, rows[len(rows)-1]))
 		body.NextCursor = &next
 	}
-	for _, row := range rows {
-		body.Items = append(body.Items, newBotItem(row))
+	for i := range rows {
+		gateRateLimit(s.rl.Enabled, &rows[i])
+		body.Items = append(body.Items, newBotItem(rows[i]))
 	}
 	return body, nil
 }
@@ -286,7 +307,7 @@ func (s *Server) handleBot(w http.ResponseWriter, r *http.Request) {
 
 // fetchBot reads one bot with its recent sessions. A missing bot is returned as uncacheable.
 func (s *Server) fetchBot(ctx context.Context, addr netip.Addr) (botDetailBody, error) {
-	detail, ok, err := s.store.BotDetail(ctx, addr, recentLimit, eventLimit)
+	detail, ok, err := s.store.BotDetail(ctx, addr, recentLimit, eventLimit, s.offenseWindow())
 	if err != nil {
 		return botDetailBody{}, err
 	}
@@ -297,6 +318,7 @@ func (s *Server) fetchBot(ctx context.Context, addr netip.Addr) (botDetailBody, 
 	if len(sessions) > recentLimit {
 		sessions = sessions[:recentLimit]
 	}
+	gateRateLimit(s.rl.Enabled, &detail.Bot)
 	body := botDetailBody{
 		GeneratedAt:    s.generatedAt(),
 		botItem:        newBotItem(detail.Bot),

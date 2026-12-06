@@ -43,6 +43,8 @@ type Options struct {
 	// TrustedProxies are the networks whose CF-Connecting-IP header names the client address of a
 	// stream. Other peers are taken by their TCP address.
 	TrustedProxies []netip.Prefix
+	// RateLimit is the rate-limit configuration of the bot views. The zero value disables it.
+	RateLimit RateLimitView
 	// Logger receives one error line for every response that becomes 503. The line carries a fixed
 	// message and the figure or endpoint name only: never an address, a query, a cursor or the text
 	// of the backend error. Nil means slog.Default().
@@ -61,6 +63,7 @@ type Server struct {
 
 	activity *activity.Broker
 	trusted  []netip.Prefix
+	rl       RateLimitView
 
 	statsCache *cache.Cache[stats.Document]
 	// viewCache holds the bot list, bot detail, activity and group results together, so that they
@@ -128,7 +131,12 @@ func New(opts Options) *Server {
 		}
 	}
 
+	rl := opts.RateLimit
+	if rl.Lookback <= 0 {
+		rl.Lookback = defaultOffenseLookback
+	}
 	s := &Server{
+		rl:       rl,
 		store:    opts.Store,
 		stats:    opts.Stats,
 		clock:    clk,
