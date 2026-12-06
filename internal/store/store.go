@@ -102,6 +102,10 @@ type SessionUpdate struct {
 	ClientUUID      *string // canonical lowercase UUID; stored in full, never published
 	ClientUUIDKind  *string // offline or other; nil whenever ClientUUID is nil
 	Stage           Stage
+	// BytesIn and BytesOut are the payload bytes of the session, from its disconnect record. Nil
+	// when the record has no value; a session update with a value replaces the stored one.
+	BytesIn  *int64
+	BytesOut *int64
 }
 
 // Geo is the network data of one address, taken from the events of a batch.
@@ -143,6 +147,16 @@ type BotRow struct {
 	// with a UUID. Only BotsByAddress fills them.
 	ClientUUIDPrefix *string
 	ClientUUIDKind   *string
+
+	// ActiveBan is the open offense of the bot whose ban has not expired at the window's Now. Nil
+	// when there is none. Offenses counts the offenses detected inside the window's lookback.
+	ActiveBan *ActiveBan
+	Offenses  int
+
+	// BytesIn and BytesOut are the sums over the bot's retained sessions. Nil when no session has
+	// a value. They are maintained by the write path, never recomputed by a read.
+	BytesIn  *int64
+	BytesOut *int64
 }
 
 // Keyset is the position after which the next bot page starts. Only the field of the active
@@ -167,6 +181,11 @@ type BotFilter struct {
 	Brand    string // "" for any; otherwise lower-case; matches a session with this brand
 	Username string // "" for any; otherwise lower-case; matches a session with this username
 	Server   string // "" for any; otherwise lower-case; matches a session with this server address
+
+	// RateLimited keeps only the bots with an active ban at Window.Now.
+	RateLimited bool
+	// Window tells which offenses count for the rate-limit fields of every returned bot.
+	Window OffenseWindow
 }
 
 // GroupBy is the grouping of the group list.
@@ -238,6 +257,8 @@ type SessionView struct {
 	ClientUUIDKind   *string
 	Stage            Stage
 	Events           []EventView // time order; empty in activity rows
+	BytesIn          *int64
+	BytesOut         *int64
 }
 
 // BotDetail is one bot with its most recent sessions.
@@ -260,6 +281,7 @@ type RetentionResult struct {
 	Events   int64
 	Sessions int64
 	Bots     int64
+	Offenses int64
 }
 
 // SuppressResult counts the rows removed by Suppress. It never carries the reason.
@@ -268,6 +290,100 @@ type SuppressResult struct {
 	Sessions          int64
 	Bots              int64
 	AlreadySuppressed bool
+}
+
+// Offense is one detection of a source address in the firewall table and the ban it started.
+// ReleasedAt is nil while the ban is open; ReleasedBy is set when it is released.
+type Offense struct {
+	ID            int64
+	IP            netip.Addr
+	DetectedAt    time.Time
+	OffenseNumber int
+	BanUntil      time.Time
+	ReleasedAt    *time.Time
+	ReleasedBy    *string // "expiry" or "manual"
+}
+
+// ActiveBan is the part of an open offense that the public views show.
+type ActiveBan struct {
+	DetectedAt time.Time
+	BanUntil   time.Time
+}
+
+// Release values of Offense.ReleasedBy.
+const (
+	ReleasedByExpiry = "expiry"
+	ReleasedByManual = "manual"
+)
+
+// BanPolicy is the escalation of bans. The ban of offense number n lasts Durations[n-1]; every
+// number above the list length gets the last duration. Offenses detected in the Lookback before a
+// new detection count toward its number.
+type BanPolicy struct {
+	Durations []time.Duration
+	Lookback  time.Duration
+}
+
+// Duration returns the ban length of offense number n, counted from 1. It panics on an empty
+// policy, which configuration rejects.
+func (p BanPolicy) Duration(n int) time.Duration {
+	if n < 1 {
+		n = 1
+	}
+	if n > len(p.Durations) {
+		n = len(p.Durations)
+	}
+	return p.Durations[n-1]
+}
+
+// NewOffense is one offense to record. Fixed zero means the ban length comes from the policy for
+// the offense's number; a positive Fixed is the length of a manual ban.
+type NewOffense struct {
+	IP         netip.Addr
+	DetectedAt time.Time
+	Fixed      time.Duration
+}
+
+// OffenseRelease closes the open offense of one address at At.
+type OffenseRelease struct {
+	IP netip.Addr
+	At time.Time
+	By string // ReleasedByExpiry or ReleasedByManual
+}
+
+// OffenseChanges is the write of one reconciliation cycle. It is applied in one transaction.
+type OffenseChanges struct {
+	Policy   BanPolicy
+	Opens    []NewOffense
+	Releases []OffenseRelease
+}
+
+// OffenseWindow tells the public reads which offenses count: an offense is active while its
+// BanUntil is after Now and it is open; it counts toward the lookback when it was detected after
+// Since.
+type OffenseWindow struct {
+	Now   time.Time
+	Since time.Time
+}
+
+// Traffic is the sum of payload bytes over a set of sessions. A nil field means no session had a
+// value.
+type Traffic struct {
+	BytesIn  *int64
+	BytesOut *int64
+}
+
+// OffenseLedger is the write side of the rate-limit state, used by the ban reconciler and the
+// operator commands. The public reads use Store.
+type OffenseLedger interface {
+	// OpenOffenses returns every offense whose ban is still open, ordered by address.
+	OpenOffenses(ctx context.Context) ([]Offense, error)
+
+	// ApplyOffenses records the opened offenses and the releases in one transaction. Each new
+	// offense gets the number of the detections inside the policy's lookback before its detection,
+	// plus one, and its ban length from the policy unless Fixed is set. It returns the recorded
+	// offenses in the order of changes.Opens.
+	ApplyOffenses(ctx context.Context, changes OffenseChanges) ([]Offense, error)
 }
 
 // Store is the durable store of Strix.
@@ -291,7 +407,7 @@ type Store interface {
 
 	// BotsByAddress returns the public bots among ips, in the order of ips. Addresses that are
 	// suppressed or have no bot row are absent. The caller bounds the length of ips.
-	BotsByAddress(ctx context.Context, ips []netip.Addr) ([]BotRow, error)
+	BotsByAddress(ctx context.Context, ips []netip.Addr, w OffenseWindow) ([]BotRow, error)
 
 	// Groups returns up to f.Limit groups of the public bots, grouped by f.By and ordered by f.Sort
 	// descending, then by key ascending in byte order. Suppressed addresses are not counted.
@@ -299,7 +415,7 @@ type Store interface {
 
 	// BotDetail returns one bot with up to sessionLimit sessions, newest first. Each session holds
 	// up to eventLimit events in time order. ok is false when the address is unknown or suppressed.
-	BotDetail(ctx context.Context, ip netip.Addr, sessionLimit, eventLimit int) (detail BotDetail, ok bool, err error)
+	BotDetail(ctx context.Context, ip netip.Addr, sessionLimit, eventLimit int, w OffenseWindow) (detail BotDetail, ok bool, err error)
 
 	// Activity returns the newest sessions across all bots, newest first, up to limit rows.
 	Activity(ctx context.Context, limit int) ([]ActivityRow, error)
@@ -315,4 +431,11 @@ type Store interface {
 	// Suppress stores the address in the suppression table (once) and deletes its events, sessions
 	// and bot row in one transaction. Calling it again changes nothing.
 	Suppress(ctx context.Context, ip netip.Addr, reason string) (SuppressResult, error)
+
+	// RateLimitedSources counts the public addresses with an open offense whose ban is active at now.
+	RateLimitedSources(ctx context.Context, now time.Time) (int64, error)
+
+	// TrafficSince sums the bytes of the public sessions that started at or after since and have a
+	// value. Each sum is nil when no such session has a value.
+	TrafficSince(ctx context.Context, since time.Time) (Traffic, error)
 }

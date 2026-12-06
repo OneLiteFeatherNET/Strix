@@ -2,6 +2,7 @@ package api
 
 import (
 	"strings"
+	"time"
 
 	"github.com/OneLiteFeatherNET/Strix/internal/ingest"
 	"github.com/OneLiteFeatherNET/Strix/internal/store"
@@ -22,6 +23,16 @@ type botItem struct {
 	MaxStage  *string  `json:"maxStage"`
 	LastBrand *string  `json:"lastBrand"`
 	Usernames []string `json:"usernames"`
+	// RateLimited is true while the bot's address has an open offense whose ban has not expired.
+	RateLimited bool `json:"rateLimited"`
+	// RateLimitedSince and RateLimitedUntil are the detection and the end of that ban, or null.
+	RateLimitedSince *string `json:"rateLimitedSince"`
+	RateLimitedUntil *string `json:"rateLimitedUntil"`
+	// RateLimitOffenses counts the offenses of the address inside the lookback window.
+	RateLimitOffenses int `json:"rateLimitOffenses"`
+	// BytesIn and BytesOut are the payload bytes of the bot's retained sessions, or null.
+	BytesIn  *int64 `json:"bytesIn"`
+	BytesOut *int64 `json:"bytesOut"`
 }
 
 // botListBody is the response of GET /v1/bots.
@@ -73,6 +84,9 @@ type sessionFields struct {
 	ClientUUID      *string `json:"clientUuid"`
 	ClientUUIDKind  *string `json:"clientUuidKind"`
 	Stage           *string `json:"stage"`
+	// BytesIn and BytesOut are the payload bytes of the session, or null.
+	BytesIn  *int64 `json:"bytesIn"`
+	BytesOut *int64 `json:"bytesOut"`
 }
 
 // sessionItem is one session of a bot detail, with its events in time order.
@@ -119,7 +133,23 @@ func newBotItem(b store.BotRow) botItem {
 		MaxStage:  stageName(b.MaxStage),
 		LastBrand: b.LastBrand,
 		Usernames: firstStrings(b.Usernames, maxListedUsernames),
+
+		RateLimited:       b.ActiveBan != nil,
+		RateLimitedSince:  formatTimePtrOf(b.ActiveBan, func(a *store.ActiveBan) time.Time { return a.DetectedAt }),
+		RateLimitedUntil:  formatTimePtrOf(b.ActiveBan, func(a *store.ActiveBan) time.Time { return a.BanUntil }),
+		RateLimitOffenses: b.Offenses,
+		BytesIn:           b.BytesIn,
+		BytesOut:          b.BytesOut,
 	}
+}
+
+// formatTimePtrOf formats one field of an active ban, or returns null without a ban.
+func formatTimePtrOf(ban *store.ActiveBan, field func(*store.ActiveBan) time.Time) *string {
+	if ban == nil {
+		return nil
+	}
+	s := formatTime(field(ban))
+	return &s
 }
 
 // newGroupItem maps one group row to its API form.
@@ -153,6 +183,8 @@ func newSessionFields(v store.SessionView) sessionFields {
 		ClientUUID:      v.ClientUUIDPrefix,
 		ClientUUIDKind:  v.ClientUUIDKind,
 		Stage:           stageName(v.Stage),
+		BytesIn:         v.BytesIn,
+		BytesOut:        v.BytesOut,
 	}
 }
 

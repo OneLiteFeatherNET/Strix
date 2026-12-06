@@ -28,7 +28,7 @@ func TestBuildIssuesExactlyTheDesignQueries(t *testing.T) {
 
 	q := BuildQueries(testJob, r)
 	wantInstant := []string{q.Handshakes, q.StatusPings, q.LoginAttempts, q.Commands, q.ChatMessages, q.Payloads,
-		q.TopCountries, q.TopClientBrands, q.TopCommands, q.ProtocolVersions, q.PayloadKinds}
+		q.TopCountries, q.TopClientBrands, q.TopCommands, q.ProtocolVersions, q.PayloadKinds, peakQuery("7d")}
 	gotInstant := make([]string, 0, len(f.instantCalls))
 	for _, c := range f.instantCalls {
 		gotInstant = append(gotInstant, c.query)

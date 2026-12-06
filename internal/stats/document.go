@@ -22,7 +22,20 @@ type Document struct {
 	ProtocolVersions []Entry `json:"protocolVersions"`
 	// PayloadKinds lists the payload kinds with the most detections.
 	PayloadKinds []Entry `json:"payloadKinds"`
+	// RateLimitedSources counts the public addresses with an active ban. It is independent of the range.
+	RateLimitedSources int64 `json:"rateLimitedSources"`
+	// PeakBitsPerSecond is the highest sum of inbound and outbound payload rates of the range, in bits
+	// per second, or null when Mimir has no sample.
+	PeakBitsPerSecond *int64 `json:"peakBitsPerSecond"`
+	// LinkCapacityBitsPerSecond is the configured capacity of the honeypot link.
+	LinkCapacityBitsPerSecond int64 `json:"linkCapacityBitsPerSecond"`
+	// TrafficBasis names what the traffic figures measure: payload bytes, not wire bytes.
+	TrafficBasis string `json:"trafficBasis"`
 }
+
+// trafficBasis is the value of Document.TrafficBasis. The figures count payload that Lanius sent and
+// received; TCP/IP headers and traffic dropped before Lanius are not included.
+const trafficBasis = "payload-estimate"
 
 // Totals are the counters of one range. UniqueSources is nil when the store could not count them.
 type Totals struct {
@@ -41,6 +54,10 @@ type Totals struct {
 	// UniqueSources counts distinct source addresses with a handshake in the range. It is null when
 	// the count failed.
 	UniqueSources *int64 `json:"uniqueSources"`
+	// BytesIn and BytesOut are the payload bytes of the sessions that started in the range, or null
+	// when none has a value.
+	BytesIn  *int64 `json:"bytesIn"`
+	BytesOut *int64 `json:"bytesOut"`
 }
 
 // Series is the time series of one range.

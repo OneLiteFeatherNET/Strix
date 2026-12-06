@@ -150,11 +150,11 @@ func TestTwoListenersReceiveTheSameBatchAndLoadTheSameItem(t *testing.T) {
 		t.Fatalf("replica B payload = %q, want %q", got, addr(8))
 	}
 
-	rowsA, err := f.st.BotsByAddress(t.Context(), []netip.Addr{addr(8)})
+	rowsA, err := f.st.BotsByAddress(t.Context(), []netip.Addr{addr(8)}, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotsByAddress: %v", err)
 	}
-	rowsB, err := f.st.BotsByAddress(t.Context(), []netip.Addr{addr(8)})
+	rowsB, err := f.st.BotsByAddress(t.Context(), []netip.Addr{addr(8)}, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotsByAddress again: %v", err)
 	}
@@ -169,7 +169,7 @@ func TestBotsByAddressSkipsSuppressedAndUnknownAddresses(t *testing.T) {
 	seedBot(t, f, 10)
 	suppressDirectly(t, f, addr(9))
 
-	rows, err := f.st.BotsByAddress(t.Context(), []netip.Addr{addr(9), addr(10), addr(11)})
+	rows, err := f.st.BotsByAddress(t.Context(), []netip.Addr{addr(9), addr(10), addr(11)}, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotsByAddress: %v", err)
 	}

@@ -31,6 +31,8 @@ const (
 const (
 	ReasonInvalidClientUUID     = "invalid_client_uuid"
 	ReasonInvalidClientUUIDKind = "invalid_client_uuid_kind"
+	ReasonInvalidBytesIn        = "invalid_bytes_in"
+	ReasonInvalidBytesOut       = "invalid_bytes_out"
 )
 
 // intentLogin is the handshake intent of a login handshake (design decision 2 counts it as
@@ -60,6 +62,8 @@ type sessionFacts struct {
 	clientUUIDKind  *string
 	endedAt         *time.Time // set by a disconnect line only
 	durationMs      *int32     // set by a disconnect line only, may be nil
+	bytesIn         *int64     // set by a disconnect line only, nil when absent or invalid
+	bytesOut        *int64     // set by a disconnect line only, nil when absent or invalid
 }
 
 // parseLine maps one raw Loki line to a record. When the line does not match the data model it
@@ -135,6 +139,10 @@ func parseLine(e loki.Entry) (parsedLine, string) {
 		ended := ev.Time
 		facts.endedAt = &ended
 		facts.durationMs = int32Attr(attrs, AttrDurationMs, 0)
+		var rejected []string
+		facts.bytesIn, rejected = bytesAttr(attrs, AttrBytesIn, ReasonInvalidBytesIn, rejected)
+		facts.bytesOut, rejected = bytesAttr(attrs, AttrBytesOut, ReasonInvalidBytesOut, rejected)
+		dropped = append(dropped, rejected...)
 	}
 
 	g := store.Geo{
@@ -351,6 +359,20 @@ func countryValue(attrs map[string]any) *string {
 
 func isASCIILetter(c byte) bool {
 	return c >= 'A' && c <= 'Z'
+}
+
+// bytesAttr reads one byte count of a disconnect record. An absent value is nil with no reason. A
+// value that is negative, not an integer or above 2^63-1 is nil and its reason is appended to
+// rejected; the line itself is still stored.
+func bytesAttr(attrs map[string]any, key, reason string, rejected []string) (*int64, []string) {
+	if _, present := attrs[key]; !present {
+		return nil, rejected
+	}
+	n, ok := integerValue(attrs, key)
+	if !ok || n < 0 {
+		return nil, append(rejected, reason)
+	}
+	return &n, rejected
 }
 
 // int32Attr reads an integer attribute and keeps it when it is at least lowest and fits int32.

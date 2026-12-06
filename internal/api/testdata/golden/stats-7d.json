@@ -8,7 +8,9 @@
     "commands": 40,
     "chatMessages": 20,
     "payloads": 3,
-    "uniqueSources": 321
+    "uniqueSources": 321,
+    "bytesIn": null,
+    "bytesOut": null
   },
   "series": {
     "step": "6h",
@@ -58,6 +60,10 @@
       "key": "jndi",
       "count": 3
     }
-  ]
+  ],
+  "rateLimitedSources": 0,
+  "peakBitsPerSecond": null,
+  "linkCapacityBitsPerSecond": 0,
+  "trafficBasis": ""
 }
 

@@ -386,7 +386,7 @@ func TestCycleSessionStageIsUpdatedPerPageAndMergedByTheStore(t *testing.T) {
 	if got := st.batches[1].Sessions[0].Stage; got != store.StagePing {
 		t.Errorf("page 2 stage = %v, want ping (the store keeps the furthest stage)", got)
 	}
-	detail, ok, err := st.BotDetail(context.Background(), netip.MustParseAddr(addrA), 10, 10)
+	detail, ok, err := st.BotDetail(context.Background(), netip.MustParseAddr(addrA), 10, 10, store.OffenseWindow{})
 	if err != nil || !ok {
 		t.Fatalf("BotDetail: ok %v, err %v", ok, err)
 	}
@@ -514,7 +514,7 @@ func TestCycleSkipsADisconnectWithoutAddressWhenItsPageSessionIsSuppressed(t *te
 // sessionOfAddress returns the first stored session of the address, newest first.
 func sessionOfAddress(t *testing.T, st store.Store, address string) store.SessionView {
 	t.Helper()
-	detail, ok, err := st.BotDetail(context.Background(), netip.MustParseAddr(address), 10, 10)
+	detail, ok, err := st.BotDetail(context.Background(), netip.MustParseAddr(address), 10, 10, store.OffenseWindow{})
 	if err != nil || !ok {
 		t.Fatalf("BotDetail(%s): ok %v, err %v", address, ok, err)
 	}

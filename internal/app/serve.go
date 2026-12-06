@@ -101,6 +101,8 @@ type Deps struct {
 	TrustedProxies []netip.Prefix
 	// Logger receives the service log. Nil means slog.Default().
 	Logger *slog.Logger
+	// RateLimit is the firewall integration. Nil disables it; see RateLimit.
+	RateLimit *RateLimit
 }
 
 // validate panics when a required collaborator is missing, as api.New does.
@@ -170,7 +172,7 @@ func newService(deps Deps) *service {
 func (s *service) startHTTP() {
 	s.gate.set(startingHandler())
 	s.srv = &http.Server{
-		Handler:           &s.gate,
+		Handler:           s.withMetrics(&s.gate),
 		ReadHeaderTimeout: readHeaderTimeout,
 		IdleTimeout:       idleTimeout,
 	}
@@ -233,6 +235,7 @@ func (s *service) wire() {
 		AllowedOrigins: s.deps.AllowedOrigins,
 		Activity:       s.broker,
 		TrustedProxies: s.deps.TrustedProxies,
+		RateLimit:      s.deps.RateLimit.view(),
 		Logger:         s.log,
 	})
 	apiServer.MarkReady()
@@ -268,10 +271,21 @@ func (s *service) startBackground() {
 		}
 	}()
 
+	if rl := s.deps.RateLimit; rl != nil {
+		reconciler := rl.reconciler(s.clk, s.deps.Leader, s.log)
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			if err := reconciler.Run(ctx, rl.pollInterval()); err != nil {
+				s.log.Error("rate-limit reconciliation stopped with an error")
+			}
+		}()
+	}
+
 	if s.deps.Notify != nil {
 		listener := activity.NewListener(activity.ListenerOptions{
 			Source: s.deps.Notify,
-			Loader: api.NewBotLoader(s.deps.Store),
+			Loader: api.NewBotLoader(s.deps.Store, s.clk, s.deps.RateLimit.view()),
 			Broker: s.broker,
 			Clock:  s.clk,
 			Logger: s.log,

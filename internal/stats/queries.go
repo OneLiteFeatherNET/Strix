@@ -55,3 +55,9 @@ func BuildQueries(job string, r RangeSpec) Queries {
 		PayloadKinds:      fmt.Sprintf(`topk(10, sum by (kind) (increase(lanius_payloads_total{job="%s"}[%s])))`, job, w),
 	}
 }
+
+// peakQuery is the PromQL instant query of the peak bit rate over the range name (openspec
+// track-rate-limit-and-traffic, design decision 10). It sums both directions of the Lanius byte counter.
+func peakQuery(rangeName string) string {
+	return "max_over_time(sum(rate(lanius_bytes_total[5m]))[" + rangeName + ":5m]) * 8"
+}

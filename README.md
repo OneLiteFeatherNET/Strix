@@ -40,6 +40,16 @@ Configuration comes only from environment variables.
 | `STRIX_STREAM_MAX` | `500` | Activity streams open per replica. |
 | `STRIX_STREAM_MAX_PER_IP` | `4` | Activity streams open per client address. |
 | `STRIX_TRUSTED_PROXIES` | loopback and private ranges | Comma-separated CIDRs. `CF-Connecting-IP` names the client only when the TCP peer is in one of them. |
+| `STRIX_LINK_CAPACITY_BPS` | `1000000000` | Link capacity reported as `linkCapacityBitsPerSecond`. |
+| `STRIX_OPNSENSE_URL` | empty | HTTPS base URL of the firewall alias utility. Empty disables the rate-limit integration. Must not contain user information. |
+| `STRIX_OPNSENSE_API_KEY` | required when the URL is set | API key of the firewall user. A secret: never logged. |
+| `STRIX_OPNSENSE_API_SECRET` | required when the URL is set | API secret of the firewall user. A secret: never logged. |
+| `STRIX_OPNSENSE_CA_FILE` | empty | PEM file with the CA of the firewall. Empty uses the system trust store. |
+| `STRIX_OPNSENSE_INSECURE_SKIP_VERIFY` | `false` | `true` skips the certificate check and logs a warning at startup. |
+| `STRIX_OPNSENSE_ALIAS` | `lanius_abuse` | The firewall alias that holds the rate-limited sources. |
+| `STRIX_OPNSENSE_POLL_INTERVAL` | `60s` | Poll interval of the alias, at least `10s`. |
+| `STRIX_BAN_SCHEDULE` | `1h,6h,24h,168h,720h` | Ban lengths per offense number; the last one applies to every later offense. |
+| `STRIX_BAN_LOOKBACK` | `720h` | Window in which earlier offenses raise the offense number. |
 
 An invalid value stops the start and the log names the variable.
 
@@ -66,6 +76,18 @@ strix suppress 203.0.113.7 --reason "removal request"
 
 This deletes the address's events, sessions and bot row, and keeps the address out of every later
 write. The reason is stored and never printed.
+
+Rate-limited sources are banned on the firewall by the service itself. A ban is added to the alias
+with the escalating schedule above; the operator can end or start one by hand (both need the firewall
+configuration):
+
+```sh
+strix unban 203.0.113.7
+strix ban 203.0.113.7 --duration 24h
+```
+
+`unban` removes the entry and keeps the offense history with the release marked `manual`. `ban`
+records a new offense whose ban lasts the given duration.
 
 ## Development
 

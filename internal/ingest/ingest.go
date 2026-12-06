@@ -424,6 +424,13 @@ func (b *batchBuilder) add(p parsedLine, addrs map[string]netip.Addr) bool {
 	if p.session.endedAt != nil {
 		s.EndedAt = p.session.endedAt
 		s.DurationMs = p.session.durationMs
+		// A disconnect without a valid byte count keeps the bytes that an earlier line stored.
+		if p.session.bytesIn != nil {
+			s.BytesIn = p.session.bytesIn
+		}
+		if p.session.bytesOut != nil {
+			s.BytesOut = p.session.bytesOut
+		}
 	}
 
 	if p.geo != nil {

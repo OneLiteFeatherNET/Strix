@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/OneLiteFeatherNET/Strix/internal/activity"
+	"github.com/OneLiteFeatherNET/Strix/internal/clock"
 	"github.com/OneLiteFeatherNET/Strix/internal/store"
 )
 
@@ -145,13 +146,22 @@ func (s *Server) trustsPeer(peer netip.Addr) bool {
 
 // botLoader loads the list items of changed bots for the activity stream.
 type botLoader struct {
-	st store.Store
+	st    store.Store
+	clock clock.Clock
+	rl    RateLimitView
 }
 
 // NewBotLoader returns the loader of the activity stream. Each item is the JSON of the bot list item
-// of GET /v1/bots, so the stream and the list cannot diverge.
-func NewBotLoader(st store.Store) activity.Loader {
-	return botLoader{st: st}
+// of GET /v1/bots, so the stream and the list cannot diverge. The rate-limit fields use the clock and
+// the configuration of rl, as the bot views do.
+func NewBotLoader(st store.Store, clk clock.Clock, rl RateLimitView) activity.Loader {
+	if clk == nil {
+		clk = clock.System{}
+	}
+	if rl.Lookback <= 0 {
+		rl.Lookback = defaultOffenseLookback
+	}
+	return botLoader{st: st, clock: clk, rl: rl}
 }
 
 // streamBotItem is the data of a bot event: an item of GET /v1/bots plus the client identity of the
@@ -164,12 +174,14 @@ type streamBotItem struct {
 
 // LoadBots implements activity.Loader.
 func (l botLoader) LoadBots(ctx context.Context, addrs []netip.Addr) (map[netip.Addr][]byte, error) {
-	rows, err := l.st.BotsByAddress(ctx, addrs)
+	rows, err := l.st.BotsByAddress(ctx, addrs, windowOf(l.clock.Now(), l.rl.Lookback))
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[netip.Addr][]byte, len(rows))
-	for _, row := range rows {
+	for i := range rows {
+		row := rows[i]
+		gateRateLimit(l.rl.Enabled, &row)
 		item := streamBotItem{
 			botItem:        newBotItem(row),
 			ClientUUID:     row.ClientUUIDPrefix,

@@ -41,7 +41,7 @@ func TestWriteBatchStoresEmptyLoginNameAndListsItOnce(t *testing.T) {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
-	detail, ok, err := f.st.BotDetail(ctx, addr(1), 10, 0)
+	detail, ok, err := f.st.BotDetail(ctx, addr(1), 10, 0, store.OffenseWindow{})
 	if err != nil || !ok {
 		t.Fatalf("BotDetail: ok %v, err %v", ok, err)
 	}
@@ -69,7 +69,7 @@ func TestWriteBatchKeepsTheLoginNameOfAnEarlierSessionUpdate(t *testing.T) {
 		t.Fatalf("second WriteBatch: %v", err)
 	}
 
-	detail, _, err := f.st.BotDetail(ctx, addr(1), 10, 0)
+	detail, _, err := f.st.BotDetail(ctx, addr(1), 10, 0, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotDetail: %v", err)
 	}
@@ -93,7 +93,7 @@ func TestWriteBatchKeepsClientIdentityWhenALaterBatchHasNone(t *testing.T) {
 		t.Fatalf("second WriteBatch: %v", err)
 	}
 
-	detail, _, err := f.st.BotDetail(ctx, addr(1), 10, 0)
+	detail, _, err := f.st.BotDetail(ctx, addr(1), 10, 0, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotDetail: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestBotDetailAndActivityReturnOnlyTheEightCharacterPrefix(t *testing.T) {
 		t.Fatalf("WriteBatch: %v", err)
 	}
 
-	detail, _, err := f.st.BotDetail(ctx, addr(1), 10, 0)
+	detail, _, err := f.st.BotDetail(ctx, addr(1), 10, 0, store.OffenseWindow{})
 	if err != nil {
 		t.Fatalf("BotDetail: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestBotsByAddressReturnsIdentityOfTheLatestSessionWithAUUID(t *testing.T) {
 		t.Fatalf("first WriteBatch: %v", err)
 	}
 
-	rows, err := f.st.BotsByAddress(ctx, []netip.Addr{addr(1)})
+	rows, err := f.st.BotsByAddress(ctx, []netip.Addr{addr(1)}, store.OffenseWindow{})
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("BotsByAddress: %d rows, err %v", len(rows), err)
 	}
@@ -218,7 +218,7 @@ func TestBotsByAddressReturnsIdentityOfTheLatestSessionWithAUUID(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("second WriteBatch: %v", err)
 	}
-	rows, err = f.st.BotsByAddress(ctx, []netip.Addr{addr(1)})
+	rows, err = f.st.BotsByAddress(ctx, []netip.Addr{addr(1)}, store.OffenseWindow{})
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("BotsByAddress: %d rows, err %v", len(rows), err)
 	}
@@ -231,7 +231,7 @@ func TestBotsByAddressReturnsNoIdentityWhenNoSessionHasAUUID(t *testing.T) {
 	f := newFixture(t)
 	seedTwoBots(t, f)
 
-	rows, err := f.st.BotsByAddress(t.Context(), []netip.Addr{addr(2)})
+	rows, err := f.st.BotsByAddress(t.Context(), []netip.Addr{addr(2)}, store.OffenseWindow{})
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("BotsByAddress: %d rows, err %v", len(rows), err)
 	}

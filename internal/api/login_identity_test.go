@@ -134,7 +134,7 @@ func TestStreamBotEventCarriesClientIdentityOfTheLatestSessionWithUUID(t *testin
 	ip := netip.MustParseAddr("203.0.113.7")
 	seedStreamIdentity(t, h.st, ip)
 
-	items, err := api.NewBotLoader(h.st).LoadBots(context.Background(), []netip.Addr{ip})
+	items, err := api.NewBotLoader(h.st, nil, api.RateLimitView{}).LoadBots(context.Background(), []netip.Addr{ip})
 	if err != nil {
 		t.Fatalf("LoadBots: %v", err)
 	}

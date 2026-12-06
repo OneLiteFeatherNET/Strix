@@ -11,6 +11,7 @@ import (
 
 	"github.com/OneLiteFeatherNET/Strix/internal/clock"
 	"github.com/OneLiteFeatherNET/Strix/internal/prom"
+	"github.com/OneLiteFeatherNET/Strix/internal/store"
 )
 
 // Querier is the part of the Prometheus client that the statistics need.
@@ -37,6 +38,20 @@ type Service struct {
 	Job string
 	// Clock is the time source. Tests inject a fake one.
 	Clock clock.Clock
+	// Traffic reads the traffic sums and the rate-limited sources. Nil leaves both at their empty
+	// values: null totals and zero sources.
+	Traffic TrafficSource
+	// RateLimitEnabled is true when the firewall integration runs. When false, the sources are not
+	// counted and read as zero.
+	RateLimitEnabled bool
+	// LinkCapacityBPS is the configured capacity of the honeypot link, reported as it is.
+	LinkCapacityBPS int64
+}
+
+// TrafficSource is the store side of the traffic and rate-limit figures. store.Store satisfies it.
+type TrafficSource interface {
+	TrafficSince(ctx context.Context, since time.Time) (store.Traffic, error)
+	RateLimitedSources(ctx context.Context, now time.Time) (int64, error)
 }
 
 // topListLimit is the most entries of one top list.
@@ -100,7 +115,40 @@ func (s *Service) Build(ctx context.Context, r RangeSpec) (Document, error) {
 	if n, err := s.Unique.UniqueSources(ctx, now.Add(-r.Window)); err == nil {
 		doc.Totals.UniqueSources = &n
 	}
+
+	doc.TrafficBasis = trafficBasis
+	doc.LinkCapacityBitsPerSecond = s.LinkCapacityBPS
+	if s.Traffic != nil {
+		tr, err := s.Traffic.TrafficSince(ctx, now.Add(-r.Window))
+		if err != nil {
+			return Document{}, err
+		}
+		doc.Totals.BytesIn, doc.Totals.BytesOut = tr.BytesIn, tr.BytesOut
+		if s.RateLimitEnabled {
+			n, err := s.Traffic.RateLimitedSources(ctx, now)
+			if err != nil {
+				return Document{}, err
+			}
+			doc.RateLimitedSources = n
+		}
+	}
+	doc.PeakBitsPerSecond = s.peak(ctx, r, now)
 	return doc, nil
+}
+
+// peak returns the peak bit rate of the range from Mimir, or nil when Mimir fails or has no sample.
+// A failure never fails the document: the peak is shown as not measured.
+func (s *Service) peak(ctx context.Context, r RangeSpec, now time.Time) *int64 {
+	samples, err := s.Prom.Instant(ctx, peakQuery(r.Name), now)
+	if err != nil || len(samples) == 0 {
+		return nil
+	}
+	v := samples[0].Value
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	n := int64(math.Round(v))
+	return &n
 }
 
 // total evaluates one instant query that yields the total of a figure.
