@@ -70,6 +70,8 @@ type sessionFields struct {
 	ServerAddress   *string `json:"serverAddress"`
 	Username        *string `json:"username"`
 	Brand           *string `json:"brand"`
+	ClientUUID      *string `json:"clientUuid"`
+	ClientUUIDKind  *string `json:"clientUuidKind"`
 	Stage           *string `json:"stage"`
 }
 
@@ -148,6 +150,8 @@ func newSessionFields(v store.SessionView) sessionFields {
 		ServerAddress:   v.ServerAddress,
 		Username:        v.Username,
 		Brand:           v.Brand,
+		ClientUUID:      v.ClientUUIDPrefix,
+		ClientUUIDKind:  v.ClientUUIDKind,
 		Stage:           stageName(v.Stage),
 	}
 }

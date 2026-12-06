@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -314,9 +315,31 @@ func TestStreamDataIsTheBotListItemByteForByte(t *testing.T) {
 	}
 
 	got := w.text()
-	if !strings.Contains(got, "\nevent: bot\ndata: "+string(list.Items[0])+"\n\n") {
-		t.Errorf("stream body %q does not carry the list item %s as the data of a bot event", got, list.Items[0])
+	data := botEventData(t, got)
+	// The event is the list item plus the two client identity keys, and nothing else.
+	var streamItem, listItem map[string]any
+	if err := json.Unmarshal(data, &streamItem); err != nil {
+		t.Fatalf("stream data %s is not an object: %v", data, err)
 	}
+	if err := json.Unmarshal(list.Items[0], &listItem); err != nil {
+		t.Fatalf("list item %s is not an object: %v", list.Items[0], err)
+	}
+	delete(streamItem, "clientUuid")
+	delete(streamItem, "clientUuidKind")
+	if !reflect.DeepEqual(streamItem, listItem) {
+		t.Errorf("stream data without the identity keys = %v, want the list item %v", streamItem, listItem)
+	}
+}
+
+// botEventData returns the data line of the first bot event of a stream body.
+func botEventData(t *testing.T, body string) []byte {
+	t.Helper()
+	_, rest, ok := strings.Cut(body, "\nevent: bot\ndata: ")
+	if !ok {
+		t.Fatalf("stream body %q has no bot event", body)
+	}
+	line, _, _ := strings.Cut(rest, "\n")
+	return []byte(line)
 }
 
 func TestStreamIgnoresLastEventIDAndReplaysNothing(t *testing.T) {

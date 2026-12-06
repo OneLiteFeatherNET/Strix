@@ -24,6 +24,8 @@
       "serverAddress": "play.example.net",
       "username": "alex",
       "brand": "vanilla",
+      "clientUuid": null,
+      "clientUuidKind": null,
       "stage": "chat_or_command",
       "events": [
         {
@@ -54,6 +56,8 @@
       "serverAddress": "play.example.net",
       "username": "steve",
       "brand": "vanilla",
+      "clientUuid": null,
+      "clientUuidKind": null,
       "stage": "login",
       "events": [
         {

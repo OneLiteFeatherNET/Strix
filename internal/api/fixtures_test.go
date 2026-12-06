@@ -219,19 +219,21 @@ func sessionID(n int) string {
 
 // fixtureSession describes one session and its events for seed.
 type fixtureSession struct {
-	n        int
-	ip       string
-	started  time.Time
-	stage    store.Stage
-	username *string
-	brand    *string
-	server   *string
-	protocol *string
-	intent   *string
-	ended    *time.Time
-	duration *int32
-	geo      *store.Geo
-	events   []fixtureEvent
+	n          int
+	ip         string
+	started    time.Time
+	stage      store.Stage
+	username   *string
+	brand      *string
+	server     *string
+	protocol   *string
+	intent     *string
+	clientUUID *string
+	clientKind *string
+	ended      *time.Time
+	duration   *int32
+	geo        *store.Geo
+	events     []fixtureEvent
 }
 
 // fixtureEvent describes one event of a session.
@@ -268,6 +270,8 @@ func writeSession(t *testing.T, st store.Store, fs fixtureSession) {
 		ServerAddress:   fs.server,
 		Username:        fs.username,
 		Brand:           fs.brand,
+		ClientUUID:      fs.clientUUID,
+		ClientUUIDKind:  fs.clientKind,
 		Stage:           fs.stage,
 	}
 	batch := store.Batch{Sessions: []store.SessionUpdate{su}}

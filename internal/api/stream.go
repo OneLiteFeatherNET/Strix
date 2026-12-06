@@ -154,6 +154,14 @@ func NewBotLoader(st store.Store) activity.Loader {
 	return botLoader{st: st}
 }
 
+// streamBotItem is the data of a bot event: an item of GET /v1/bots plus the client identity of the
+// bot's most recent session with a UUID (bot-activity-stream spec).
+type streamBotItem struct {
+	botItem
+	ClientUUID     *string `json:"clientUuid"`
+	ClientUUIDKind *string `json:"clientUuidKind"`
+}
+
 // LoadBots implements activity.Loader.
 func (l botLoader) LoadBots(ctx context.Context, addrs []netip.Addr) (map[netip.Addr][]byte, error) {
 	rows, err := l.st.BotsByAddress(ctx, addrs)
@@ -162,7 +170,12 @@ func (l botLoader) LoadBots(ctx context.Context, addrs []netip.Addr) (map[netip.
 	}
 	out := make(map[netip.Addr][]byte, len(rows))
 	for _, row := range rows {
-		data, err := json.Marshal(newBotItem(row))
+		item := streamBotItem{
+			botItem:        newBotItem(row),
+			ClientUUID:     row.ClientUUIDPrefix,
+			ClientUUIDKind: row.ClientUUIDKind,
+		}
+		data, err := json.Marshal(item)
 		if err != nil {
 			return nil, err
 		}
