@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.2](https://github.com/OneLiteFeatherNET/Strix/compare/v1.2.1...v1.2.2) (2026-12-06)
+
+
+### Bug Fixes
+
+* **ingest:** skip events from non-public source addresses ([#15](https://github.com/OneLiteFeatherNET/Strix/issues/15)) ([a5025a0](https://github.com/OneLiteFeatherNET/Strix/commit/a5025a04e8756b95bf6851ac29113780c9be5f90))
+
 ## [1.2.1](https://github.com/OneLiteFeatherNET/Strix/compare/v1.2.0...v1.2.1) (2026-12-06)
 
 
