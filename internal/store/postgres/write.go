@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/OneLiteFeatherNET/Strix/internal/store"
+	"github.com/jackc/pgx/v5"
 )
 
 // Statements of the ingestion write. Each takes its values as parallel arrays, one element per row.
@@ -48,7 +49,17 @@ ON CONFLICT (session_id) DO UPDATE SET
   server_address   = COALESCE(EXCLUDED.server_address, sessions.server_address),
   username         = COALESCE(EXCLUDED.username, sessions.username),
   brand            = COALESCE(EXCLUDED.brand, sessions.brand),
-  stage            = GREATEST(sessions.stage, EXCLUDED.stage)`
+  stage            = GREATEST(sessions.stage, EXCLUDED.stage)
+WHERE EXCLUDED.started_at < sessions.started_at
+   OR (EXCLUDED.ended_at IS NOT NULL AND EXCLUDED.ended_at IS DISTINCT FROM sessions.ended_at)
+   OR (EXCLUDED.duration_ms IS NOT NULL AND EXCLUDED.duration_ms IS DISTINCT FROM sessions.duration_ms)
+   OR (EXCLUDED.protocol_version IS NOT NULL AND EXCLUDED.protocol_version IS DISTINCT FROM sessions.protocol_version)
+   OR (EXCLUDED.intent IS NOT NULL AND EXCLUDED.intent IS DISTINCT FROM sessions.intent)
+   OR (EXCLUDED.server_address IS NOT NULL AND EXCLUDED.server_address IS DISTINCT FROM sessions.server_address)
+   OR (EXCLUDED.username IS NOT NULL AND EXCLUDED.username IS DISTINCT FROM sessions.username)
+   OR (EXCLUDED.brand IS NOT NULL AND EXCLUDED.brand IS DISTINCT FROM sessions.brand)
+   OR EXCLUDED.stage > sessions.stage
+RETURNING ip`
 
 	insertEventsSQL = `
 INSERT INTO events (dedup_key, session_id, ip, ts, event, command, text, payload_kind, payload_source)
@@ -56,7 +67,8 @@ SELECT x.dedup_key, x.session_id, x.ip, x.ts, x.event, x.command, x.text, x.payl
 FROM unnest($1::bytea[], $2::uuid[], $3::inet[], $4::timestamptz[], $5::text[], $6::text[], $7::text[],
             $8::text[], $9::text[])
   AS x (dedup_key, session_id, ip, ts, event, command, text, payload_kind, payload_source)
-ON CONFLICT (dedup_key) DO NOTHING`
+ON CONFLICT (dedup_key) DO NOTHING
+RETURNING ip`
 
 	// notifyBotsSQL sends one notification per distinct address of the batch on the bots channel. The
 	// notifications are delivered only when the transaction commits.
@@ -115,19 +127,24 @@ func (s *Store) WriteBatch(ctx context.Context, b store.Batch) (store.WriteResul
 			geoColumn(touched, b.Geo, geoASOrg), geoColumn(touched, b.Geo, geoCountry)); err != nil {
 			return store.WriteResult{}, fmt.Errorf("store: upsert bots: %w", err)
 		}
-		if err := upsertSessions(ctx, tx, sessions); err != nil {
-			return store.WriteResult{}, err
-		}
-		inserted, err := insertEvents(ctx, tx, events)
+		changedSessions, err := upsertSessions(ctx, tx, sessions)
 		if err != nil {
 			return store.WriteResult{}, err
 		}
-		res.Inserted = inserted
+		insertedEvents, err := insertEvents(ctx, tx, events)
+		if err != nil {
+			return store.WriteResult{}, err
+		}
+		res.Inserted = len(insertedEvents)
 		if err := recomputeBots(ctx, tx, touched); err != nil {
 			return store.WriteResult{}, err
 		}
-		if _, err := tx.Exec(ctx, notifyBotsSQL, touched); err != nil {
-			return store.WriteResult{}, fmt.Errorf("store: notify changed bots: %w", err)
+		// Only bots that gained an event or a new or updated session are announced. A replayed batch
+		// changes nothing and sends no notification.
+		if changed := sortedUnique(append(insertedEvents, changedSessions...)); len(changed) > 0 {
+			if _, err := tx.Exec(ctx, notifyBotsSQL, changed); err != nil {
+				return store.WriteResult{}, fmt.Errorf("store: notify changed bots: %w", err)
+			}
 		}
 	}
 
@@ -223,10 +240,11 @@ func geoColumn(ips []netip.Addr, geo map[netip.Addr]store.Geo, field geoField) a
 	}
 }
 
-// upsertSessions writes the merged session updates. Each session appears once, as the statement requires.
-func upsertSessions(ctx context.Context, q querier, sessions []store.SessionUpdate) error {
+// upsertSessions writes the merged session updates and returns the addresses of the sessions that were
+// inserted or changed. Each session appears once, as the statement requires.
+func upsertSessions(ctx context.Context, q querier, sessions []store.SessionUpdate) ([]netip.Addr, error) {
 	if len(sessions) == 0 {
-		return nil
+		return nil, nil
 	}
 	n := len(sessions)
 	ids := make([]string, n)
@@ -256,18 +274,23 @@ func upsertSessions(ctx context.Context, q querier, sessions []store.SessionUpda
 		brands[i] = u.Brand
 		stages[i] = int16(u.Stage)
 	}
-	_, err := q.Exec(ctx, upsertSessionsSQL, ids, ips, started, ended, durations, protocols,
+	rows, err := q.Query(ctx, upsertSessionsSQL, ids, ips, started, ended, durations, protocols,
 		intents, servers, usernames, brands, stages)
 	if err != nil {
-		return fmt.Errorf("store: upsert sessions: %w", err)
+		return nil, fmt.Errorf("store: upsert sessions: %w", err)
 	}
-	return nil
+	changed, err := scanAddrs(rows)
+	if err != nil {
+		return nil, fmt.Errorf("store: upsert sessions: %w", err)
+	}
+	return changed, nil
 }
 
-// insertEvents writes the deduplicated events and reports how many rows were new.
-func insertEvents(ctx context.Context, q querier, events []store.Event) (int, error) {
+// insertEvents writes the deduplicated events and returns the address of each event that was new.
+// Duplicates that the statement skipped are not returned.
+func insertEvents(ctx context.Context, q querier, events []store.Event) ([]netip.Addr, error) {
 	if len(events) == 0 {
-		return 0, nil
+		return nil, nil
 	}
 	n := len(events)
 	keys := make([][]byte, n)
@@ -290,10 +313,28 @@ func insertEvents(ctx context.Context, q querier, events []store.Event) (int, er
 		payloadKinds[i] = e.PayloadKind
 		payloadSources[i] = e.PayloadSource
 	}
-	tag, err := q.Exec(ctx, insertEventsSQL, keys, ids, ips, times, kinds, commands, texts,
+	rows, err := q.Query(ctx, insertEventsSQL, keys, ids, ips, times, kinds, commands, texts,
 		payloadKinds, payloadSources)
 	if err != nil {
-		return 0, fmt.Errorf("store: insert events: %w", err)
+		return nil, fmt.Errorf("store: insert events: %w", err)
 	}
-	return int(tag.RowsAffected()), nil
+	inserted, err := scanAddrs(rows)
+	if err != nil {
+		return nil, fmt.Errorf("store: insert events: %w", err)
+	}
+	return inserted, nil
+}
+
+// scanAddrs reads the address of every row and closes rows.
+func scanAddrs(rows pgx.Rows) ([]netip.Addr, error) {
+	defer rows.Close()
+	var out []netip.Addr
+	for rows.Next() {
+		var ip netip.Addr
+		if err := rows.Scan(&ip); err != nil {
+			return nil, err
+		}
+		out = append(out, ip)
+	}
+	return out, rows.Err()
 }

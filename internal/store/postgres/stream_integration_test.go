@@ -177,3 +177,74 @@ func TestBotsByAddressSkipsSuppressedAndUnknownAddresses(t *testing.T) {
 		t.Errorf("BotsByAddress = %+v, want only the public bot %v", rows, addr(10))
 	}
 }
+
+// quietWindow is how long a test waits for a notification that must not come. The wait is bounded
+// because an absent notification has no event to wait for; a notification that is due arrives at
+// once on the local test database, so the window is short.
+const quietWindow = 500 * time.Millisecond
+
+// assertNoNotification fails the test when src receives a notification within quietWindow.
+func assertNoNotification(t *testing.T, src *NotifySource) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), quietWindow)
+	defer cancel()
+	if payload, err := src.Wait(ctx); err == nil {
+		t.Fatalf("notification %q arrived for a batch that changed no bot; want none", payload)
+	}
+}
+
+func TestReplayedBatchSendsNoNotification(t *testing.T) {
+	f := newFixture(t)
+	src := listen(t, f)
+
+	b := store.Batch{
+		Sessions: []store.SessionUpdate{session(sessionID(13), addr(13), testTime, store.StagePing)},
+		Events:   []store.Event{handshake(sessionID(13), addr(13), testTime, "replay13")},
+	}
+	if _, err := f.st.WriteBatch(t.Context(), b); err != nil {
+		t.Fatalf("first WriteBatch: %v", err)
+	}
+	if got := nextPayload(t, src); got != addr(13).String() {
+		t.Fatalf("first batch payload = %q, want %q", got, addr(13))
+	}
+
+	res, err := f.st.WriteBatch(t.Context(), b)
+	if err != nil {
+		t.Fatalf("replayed WriteBatch: %v", err)
+	}
+	if res.Inserted != 0 {
+		t.Fatalf("replayed batch inserted %d events, want 0", res.Inserted)
+	}
+	assertNoNotification(t, src)
+}
+
+func TestBatchWithOneNewEventNotifiesOnlyItsAddress(t *testing.T) {
+	f := newFixture(t)
+	seedBot(t, f, 14)
+	seedBot(t, f, 15)
+	src := listen(t, f)
+
+	b := store.Batch{
+		Sessions: []store.SessionUpdate{
+			session(sessionID(14), addr(14), testTime, store.StagePing),
+			session(sessionID(15), addr(15), testTime, store.StagePing),
+		},
+		Events: []store.Event{
+			handshake(sessionID(14), addr(14), testTime, "seed"+sessionID(14)),
+			handshake(sessionID(14), addr(14), testTime.Add(time.Second), "new14"),
+			handshake(sessionID(15), addr(15), testTime, "seed"+sessionID(15)),
+		},
+	}
+	if _, err := f.st.WriteBatch(t.Context(), b); err != nil {
+		t.Fatalf("WriteBatch: %v", err)
+	}
+	if got := nextPayload(t, src); got != addr(14).String() {
+		t.Fatalf("payload = %q, want only the changed address %q", got, addr(14))
+	}
+	// The unchanged bot 15 was in the batch but must not have been announced: the next notification
+	// belongs to the next batch.
+	seedBot(t, f, 16)
+	if got := nextPayload(t, src); got != addr(16).String() {
+		t.Errorf("notification %q arrived before the next batch; the unchanged address must not be sent", got)
+	}
+}
