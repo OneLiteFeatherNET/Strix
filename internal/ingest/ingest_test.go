@@ -308,6 +308,30 @@ func TestCycleCountsSkippedLinesByReason(t *testing.T) {
 	}
 }
 
+func TestCycleSkipsNonPublicAddressAndAdvancesCursor(t *testing.T) {
+	st := storetest.NewMemory()
+	lk := pages([]loki.Entry{
+		line(ago(100*time.Second), ingest.EventHandshake, map[string]any{ingest.AttrAddress: "127.0.0.1"}),
+		line(ago(90*time.Second), ingest.EventHandshake, map[string]any{ingest.AttrAddress: "::ffff:10.0.0.7"}),
+		line(ago(80*time.Second), ingest.EventHandshake, nil),
+	})
+	res := runCycle(t, newIngester(lk, st, ingest.Options{}))
+
+	if got := res.Skipped[ingest.ReasonNonPublicAddress]; got != 2 {
+		t.Errorf("Skipped[non_public_address] = %d, want 2", got)
+	}
+	if res.Inserted != 1 {
+		t.Errorf("Inserted = %d, want 1: only the public line is stored", res.Inserted)
+	}
+	pos, ok, err := st.Cursor(context.Background())
+	if err != nil || !ok {
+		t.Fatalf("Cursor: ok %v, err %v", ok, err)
+	}
+	if want := ago(80 * time.Second).Add(-60 * time.Second); !pos.Equal(want) {
+		t.Errorf("cursor = %v, want %v: the skipped lines are passed", pos, want)
+	}
+}
+
 func TestCycleNeverStoresPasswordText(t *testing.T) {
 	const password = "secret123"
 	tests := []struct {

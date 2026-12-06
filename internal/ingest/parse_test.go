@@ -203,6 +203,58 @@ func TestParseLineSkipsInvalidAddress(t *testing.T) {
 	}
 }
 
+func TestParseLineSkipsNonPublicAddress(t *testing.T) {
+	tests := []struct {
+		name    string
+		address string
+	}{
+		{name: "IPv4 loopback", address: "127.0.0.1"},
+		{name: "IPv6 loopback", address: "::1"},
+		{name: "IPv4-mapped loopback", address: "::ffff:127.0.0.1"},
+		{name: "IPv4 private 10/8", address: "10.0.0.5"},
+		{name: "IPv4 private 172.16/12", address: "172.16.4.2"},
+		{name: "IPv4 private 192.168/16", address: "192.168.1.9"},
+		{name: "IPv4-mapped private", address: "::ffff:10.1.2.3"},
+		{name: "IPv6 unique local fd00::/8", address: "fd12:3456::1"},
+		{name: "IPv6 unique local fc00::/7", address: "fc00::1"},
+		{name: "IPv4 link-local", address: "169.254.10.20"},
+		{name: "IPv6 link-local", address: "fe80::1"},
+		{name: "IPv4 CGNAT lower end", address: "100.64.1.1"},
+		{name: "IPv4 CGNAT upper end", address: "100.127.255.254"},
+		{name: "IPv4 unspecified", address: "0.0.0.0"},
+		{name: "IPv6 unspecified", address: "::"},
+		{name: "IPv4 multicast", address: "224.0.0.251"},
+		{name: "IPv6 multicast", address: "ff02::1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			wantSkip(t, lanius(parseTime, EventHandshake, map[string]any{AttrAddress: tt.address}), ReasonNonPublicAddress)
+		})
+	}
+}
+
+func TestParseLineKeepsPublicAddress(t *testing.T) {
+	tests := []struct {
+		name    string
+		address string
+		want    string // the stored form
+	}{
+		{name: "IPv4 public", address: "1.1.1.1", want: "1.1.1.1"},
+		{name: "IPv6 public", address: "2606:4700:4700::1111", want: "2606:4700:4700::1111"},
+		{name: "just below CGNAT", address: "100.63.255.255", want: "100.63.255.255"},
+		{name: "just above CGNAT", address: "100.128.0.1", want: "100.128.0.1"},
+		{name: "IPv4-mapped public", address: "::ffff:1.1.1.1", want: "1.1.1.1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := mustParse(t, lanius(parseTime, EventHandshake, map[string]any{AttrAddress: tt.address}))
+			if want := netip.MustParseAddr(tt.want); p.event.IP != want {
+				t.Errorf("IP = %v, want %v", p.event.IP, want)
+			}
+		})
+	}
+}
+
 func TestParseLineSkipsAddressThatIsNull(t *testing.T) {
 	line := rawLine(
 		`"lanius.event"`, `"handshake"`,
