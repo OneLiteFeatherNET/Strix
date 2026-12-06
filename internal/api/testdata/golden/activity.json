@@ -19,7 +19,9 @@
       "ip": "203.0.113.7",
       "country": "DE",
       "asn": 64500,
-      "asOrg": "Example Hosting"
+      "asOrg": "Example Hosting",
+      "lat": null,
+      "lon": null
     },
     {
       "sessionId": "00000000-0000-4000-8000-000000000003",
@@ -39,7 +41,9 @@
       "ip": "198.51.100.9",
       "country": "US",
       "asn": 64501,
-      "asOrg": "Example Transit"
+      "asOrg": "Example Transit",
+      "lat": null,
+      "lon": null
     },
     {
       "sessionId": "00000000-0000-4000-8000-000000000001",
@@ -59,7 +63,9 @@
       "ip": "203.0.113.7",
       "country": "DE",
       "asn": 64500,
-      "asOrg": "Example Hosting"
+      "asOrg": "Example Hosting",
+      "lat": null,
+      "lon": null
     },
     {
       "sessionId": "00000000-0000-4000-8000-000000000004",
@@ -79,7 +85,9 @@
       "ip": "192.0.2.44",
       "country": null,
       "asn": null,
-      "asOrg": null
+      "asOrg": null,
+      "lat": null,
+      "lon": null
     }
   ]
 }

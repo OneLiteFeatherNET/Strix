@@ -20,7 +20,9 @@
       "rateLimitedUntil": null,
       "rateLimitOffenses": 0,
       "bytesIn": null,
-      "bytesOut": null
+      "bytesOut": null,
+      "lat": null,
+      "lon": null
     },
     {
       "ip": "198.51.100.9",
@@ -38,7 +40,9 @@
       "rateLimitedUntil": null,
       "rateLimitOffenses": 0,
       "bytesIn": null,
-      "bytesOut": null
+      "bytesOut": null,
+      "lat": null,
+      "lon": null
     },
     {
       "ip": "192.0.2.44",
@@ -56,7 +60,9 @@
       "rateLimitedUntil": null,
       "rateLimitOffenses": 0,
       "bytesIn": null,
-      "bytesOut": null
+      "bytesOut": null,
+      "lat": null,
+      "lon": null
     }
   ],
   "nextCursor": null

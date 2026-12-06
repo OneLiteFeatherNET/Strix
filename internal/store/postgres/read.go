@@ -318,7 +318,7 @@ func (s *Store) Activity(ctx context.Context, limit int) ([]store.ActivityRow, e
 		return nil, errNegativeLimit
 	}
 	const query = `
-SELECT b.ip, b.country, b.asn, b.as_org, ` + sessionColumns + `
+SELECT b.ip, b.country, b.asn, b.as_org, b.lat::float8, b.lon::float8, ` + sessionColumns + `
 FROM sessions s
 JOIN bots b ON b.ip = s.ip
 WHERE NOT EXISTS (SELECT 1 FROM suppressed_ips x WHERE x.ip = s.ip)
@@ -333,13 +333,14 @@ LIMIT $1`
 	var out []store.ActivityRow
 	for rows.Next() {
 		var (
-			row   store.ActivityRow
-			ip    netip.Addr
-			stage int16
-			id    string
-			sv    store.SessionView
+			row      store.ActivityRow
+			ip       netip.Addr
+			stage    int16
+			id       string
+			sv       store.SessionView
+			lat, lon *float64
 		)
-		err := rows.Scan(&ip, &row.Country, &row.ASN, &row.ASOrg,
+		err := rows.Scan(&ip, &row.Country, &row.ASN, &row.ASOrg, &lat, &lon,
 			&id, &sv.StartedAt, &sv.EndedAt, &sv.DurationMs, &sv.ProtocolVersion, &sv.Intent,
 			&sv.ServerAddress, &sv.Username, &sv.Brand, &stage, &sv.ClientUUIDPrefix, &sv.ClientUUIDKind,
 			&sv.BytesIn, &sv.BytesOut)
@@ -354,6 +355,7 @@ LIMIT $1`
 		}
 		sv.Stage = store.Stage(stage)
 		row.IP = ip
+		row.Coords = coordsOf(lat, lon)
 		row.Session = sv
 		out = append(out, row)
 	}

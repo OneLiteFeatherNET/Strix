@@ -33,6 +33,10 @@ type botItem struct {
 	// BytesIn and BytesOut are the payload bytes of the bot's retained sessions, or null.
 	BytesIn  *int64 `json:"bytesIn"`
 	BytesOut *int64 `json:"bytesOut"`
+	// Lat and Lon are the approximate location of the bot in degrees, rounded to one decimal place,
+	// or null together. They are null when the database has no entry or the lookup is disabled.
+	Lat *float64 `json:"lat"`
+	Lon *float64 `json:"lon"`
 }
 
 // botListBody is the response of GET /v1/bots.
@@ -108,10 +112,12 @@ type eventItem struct {
 // activityItem is one session of the activity feed, with the bot it belongs to.
 type activityItem struct {
 	sessionFields
-	IP      string  `json:"ip"`
-	Country *string `json:"country"`
-	ASN     *int32  `json:"asn"`
-	ASOrg   *string `json:"asOrg"`
+	IP      string   `json:"ip"`
+	Country *string  `json:"country"`
+	ASN     *int32   `json:"asn"`
+	ASOrg   *string  `json:"asOrg"`
+	Lat     *float64 `json:"lat"`
+	Lon     *float64 `json:"lon"`
 }
 
 // activityBody is the response of GET /v1/activity.
@@ -140,7 +146,25 @@ func newBotItem(b store.BotRow) botItem {
 		RateLimitOffenses: b.Offenses,
 		BytesIn:           b.BytesIn,
 		BytesOut:          b.BytesOut,
+		Lat:               latOf(b.Coords),
+		Lon:               lonOf(b.Coords),
 	}
+}
+
+// latOf returns the latitude of c, or nil.
+func latOf(c *store.Coordinates) *float64 {
+	if c == nil {
+		return nil
+	}
+	return &c.Lat
+}
+
+// lonOf returns the longitude of c, or nil.
+func lonOf(c *store.Coordinates) *float64 {
+	if c == nil {
+		return nil
+	}
+	return &c.Lon
 }
 
 // formatTimePtrOf formats one field of an active ban, or returns null without a ban.
@@ -209,6 +233,8 @@ func newActivityItem(r store.ActivityRow) activityItem {
 		Country:       r.Country,
 		ASN:           r.ASN,
 		ASOrg:         r.ASOrg,
+		Lat:           latOf(r.Coords),
+		Lon:           lonOf(r.Coords),
 	}
 }
 

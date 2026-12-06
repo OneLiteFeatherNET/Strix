@@ -22,14 +22,23 @@ const (
 	// upsertBotShellsSQL creates the bot rows of the batch before their sessions reference them, and
 	// merges the geo data. The derived fields of a new row are placeholders until recomputeBotsSQL runs
 	// in the same transaction.
+	// The coordinates follow the rule of the backfill (coordsSetSQL): they are set when the bot has none
+	// or its build is older than the build of the batch, and kept otherwise.
 	upsertBotShellsSQL = `
-INSERT INTO bots (ip, asn, as_org, country, first_seen, last_seen, sessions, max_stage)
-SELECT g.ip, g.asn, g.as_org, g.country, now(), now(), 0, 0
-FROM unnest($1::inet[], $2::integer[], $3::text[], $4::text[]) AS g (ip, asn, as_org, country)
+INSERT INTO bots (ip, asn, as_org, country, first_seen, last_seen, sessions, max_stage, lat, lon, coords_built_at)
+SELECT g.ip, g.asn, g.as_org, g.country, now(), now(), 0, 0, g.lat::numeric(3,1), g.lon::numeric(4,1), g.built
+FROM unnest($1::inet[], $2::integer[], $3::text[], $4::text[], $5::float8[], $6::float8[], $7::timestamptz[])
+  AS g (ip, asn, as_org, country, lat, lon, built)
 ON CONFLICT (ip) DO UPDATE SET
   asn     = COALESCE(EXCLUDED.asn, bots.asn),
   as_org  = COALESCE(EXCLUDED.as_org, bots.as_org),
-  country = COALESCE(EXCLUDED.country, bots.country)`
+  country = COALESCE(EXCLUDED.country, bots.country),
+  lat             = CASE WHEN bots.coords_built_at IS NULL OR bots.coords_built_at < EXCLUDED.coords_built_at
+                         THEN EXCLUDED.lat ELSE bots.lat END,
+  lon             = CASE WHEN bots.coords_built_at IS NULL OR bots.coords_built_at < EXCLUDED.coords_built_at
+                         THEN EXCLUDED.lon ELSE bots.lon END,
+  coords_built_at = CASE WHEN bots.coords_built_at IS NULL OR bots.coords_built_at < EXCLUDED.coords_built_at
+                         THEN EXCLUDED.coords_built_at ELSE bots.coords_built_at END`
 
 	// The client identity is written as a pair: a session update with a UUID replaces the kind too, and
 	// an update without one keeps both. The kind is NULL whenever the UUID is NULL (the migration checks it).
@@ -135,8 +144,10 @@ func (s *Store) WriteBatch(ctx context.Context, b store.Batch) (store.WriteResul
 	sessions := mergeSessions(updates)
 
 	if touched := touchedAddresses(events, sessions); len(touched) > 0 {
+		lats, lons, built := coordsColumns(touched, b.Geo)
 		if _, err := tx.Exec(ctx, upsertBotShellsSQL, touched, geoColumn(touched, b.Geo, geoASN),
-			geoColumn(touched, b.Geo, geoASOrg), geoColumn(touched, b.Geo, geoCountry)); err != nil {
+			geoColumn(touched, b.Geo, geoASOrg), geoColumn(touched, b.Geo, geoCountry),
+			lats, lons, built); err != nil {
 			return store.WriteResult{}, fmt.Errorf("store: upsert bots: %w", err)
 		}
 		changedSessions, err := upsertSessions(ctx, tx, sessions)

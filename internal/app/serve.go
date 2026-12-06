@@ -19,6 +19,7 @@ import (
 	"github.com/OneLiteFeatherNET/Strix/internal/activity"
 	"github.com/OneLiteFeatherNET/Strix/internal/api"
 	"github.com/OneLiteFeatherNET/Strix/internal/clock"
+	"github.com/OneLiteFeatherNET/Strix/internal/geo"
 	"github.com/OneLiteFeatherNET/Strix/internal/ingest"
 	"github.com/OneLiteFeatherNET/Strix/internal/retention"
 	"github.com/OneLiteFeatherNET/Strix/internal/store"
@@ -103,6 +104,11 @@ type Deps struct {
 	Logger *slog.Logger
 	// RateLimit is the firewall integration. Nil disables it; see RateLimit.
 	RateLimit *RateLimit
+	// Geo looks up the approximate location of bots. Nil disables the lookup and its backfill.
+	Geo geo.Locator
+	// GeoBackfillBatch is the most bots one backfill cycle looks up. Zero means the default of the geo
+	// package.
+	GeoBackfillBatch int
 }
 
 // validate panics when a required collaborator is missing, as api.New does.
@@ -254,6 +260,7 @@ func (s *service) startBackground() {
 		Interval: s.deps.IngestInterval,
 		Clock:    s.clk,
 		Logger:   s.log,
+		Geo:      s.deps.Geo,
 	}, s.deps.Store, s.deps.Loki, s.deps.Leader)
 	sweeper := &retention.Job{Store: s.deps.Store, Clock: s.clk, Logger: s.log}
 
@@ -278,6 +285,25 @@ func (s *service) startBackground() {
 			defer s.bg.Done()
 			if err := reconciler.Run(ctx, rl.pollInterval()); err != nil {
 				s.log.Error("rate-limit reconciliation stopped with an error")
+			}
+		}()
+	}
+
+	if s.deps.Geo != nil {
+		backfill := &geo.Backfill{
+			Store:    s.deps.Store,
+			Locator:  s.deps.Geo,
+			Leader:   s.deps.Leader,
+			Batch:    s.deps.GeoBackfillBatch,
+			Interval: s.deps.IngestInterval,
+			Clock:    s.clk,
+			Logger:   s.log,
+		}
+		s.bg.Add(1)
+		go func() {
+			defer s.bg.Done()
+			if err := backfill.Run(ctx); err != nil {
+				s.log.Error("coordinate backfill stopped with an error")
 			}
 		}()
 	}

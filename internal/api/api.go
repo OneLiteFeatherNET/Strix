@@ -66,6 +66,8 @@ type Server struct {
 	rl       RateLimitView
 
 	statsCache *cache.Cache[stats.Document]
+	// mapCache holds one map result per range (openspec add-bot-coordinates, stats-caching).
+	mapCache *cache.Cache[mapBody]
 	// viewCache holds the bot list, bot detail, activity and group results together, so that they
 	// share one bound of botViewKeys keys (stats-caching spec).
 	viewCache *cache.Cache[any]
@@ -96,6 +98,7 @@ const (
 	msgBotUnavailable      = "bot is temporarily unavailable"
 	msgActivityUnavailable = "activity is temporarily unavailable"
 	msgGroupsUnavailable   = "groups are temporarily unavailable"
+	msgMapUnavailable      = "map is temporarily unavailable"
 )
 
 // Fixed messages of the 503 log lines (Options.Logger).
@@ -105,6 +108,7 @@ const (
 	logBotUnavailable      = "bot view unavailable"
 	logActivityUnavailable = "activity unavailable"
 	logGroupsUnavailable   = "group list unavailable"
+	logMapUnavailable      = "map unavailable"
 )
 
 // New returns a Server for opts. It panics when Store or Stats is nil. The server is not ready until
@@ -150,6 +154,9 @@ func New(opts Options) *Server {
 		viewCache: cache.New[any](cache.Options{
 			Clock: clk, TTL: botViewTTL, MaxKeys: botViewKeys,
 		}),
+		mapCache: cache.New[mapBody](cache.Options{
+			Clock: clk, TTL: statsTTL, MaxKeys: mapRangeCount,
+		}),
 	}
 
 	mux := http.NewServeMux()
@@ -159,6 +166,7 @@ func New(opts Options) *Server {
 	mux.HandleFunc("/v1/bots/{ip}", s.handleBot)
 	mux.HandleFunc("/v1/activity", s.handleActivity)
 	mux.HandleFunc("/v1/activity/stream", s.handleActivityStream)
+	mux.HandleFunc("/v1/map", s.handleMap)
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)
 	mux.HandleFunc("/", s.handleNotFound)
