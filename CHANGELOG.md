@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.2.1](https://github.com/OneLiteFeatherNET/Strix/compare/v1.2.0...v1.2.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **api:** notify only bots that changed in the batch ([#13](https://github.com/OneLiteFeatherNET/Strix/issues/13)) ([fe591ce](https://github.com/OneLiteFeatherNET/Strix/commit/fe591cec150367edd666199ae0fb9b685fa0060a))
+
 ## [1.2.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.1.0...v1.2.0) (2026-12-05)
 
 
