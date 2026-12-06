@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.4.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.3.0...v1.4.0) (2026-12-06)
+
+
+### Features
+
+* **api:** manage escalating rate-limit bans and show traffic per bot ([#22](https://github.com/OneLiteFeatherNET/Strix/issues/22)) ([7f71558](https://github.com/OneLiteFeatherNET/Strix/commit/7f71558cc2cff57a7828658bbdf4be1519cb85a5))
+
 ## [1.3.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.2.2...v1.3.0) (2026-12-06)
 
 
