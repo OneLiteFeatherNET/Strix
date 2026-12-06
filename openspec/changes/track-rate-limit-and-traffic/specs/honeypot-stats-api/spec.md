@@ -2,19 +2,25 @@
 
 ### Requirement: Bot items and bot detail report rate-limit state
 
-THE service SHALL include in every bot item of `GET /v1/bots` and in the body of `GET /v1/bots/{ip}` a boolean `rateLimited`, `true` when the address has an open stay in the rate-limit history, and `rateLimitedSince`, the `first_seen` of that open stay in the timestamp format of `firstSeen`, or `null`.
+THE service SHALL include in every bot item of `GET /v1/bots` and in the body of `GET /v1/bots/{ip}` the fields `rateLimited`, `rateLimitedSince`, `rateLimitedUntil` and `rateLimitOffenses`.
+
+#### Scenario: Field meanings
+
+- **GIVEN** any bot
+- **WHEN** its item is read
+- **THEN** `rateLimited` is a boolean that is `true` only for an open offense whose ban has not expired, `rateLimitedSince` and `rateLimitedUntil` are the `detected_at` and `ban_until` of that offense in the timestamp format of `firstSeen` or `null`, and `rateLimitOffenses` is an integer counting the offenses detected within the lookback window, `0` when there are none
 
 #### Scenario: Rate-limited bot
 
-- **GIVEN** `203.0.113.7` has an open stay that started at `2026-12-06T10:00:00Z`
+- **GIVEN** `203.0.113.7` has an open offense detected at `2026-12-06T10:00:00Z` with `ban_until` `2026-12-06T16:00:00Z`, and it is its second offense in the window
 - **WHEN** a client requests `/v1/bots/203.0.113.7`
-- **THEN** the body has `rateLimited` `true` and `rateLimitedSince` `"2026-12-06T10:00:00Z"`
+- **THEN** the body has `rateLimited` `true`, `rateLimitedSince` `"2026-12-06T10:00:00Z"`, `rateLimitedUntil` `"2026-12-06T16:00:00Z"` and `rateLimitOffenses` `2`
 
 #### Scenario: Bot never rate-limited
 
-- **GIVEN** `203.0.113.7` has no open stay
+- **GIVEN** `203.0.113.7` has no open offense
 - **WHEN** a client requests `/v1/bots`
-- **THEN** its item has `rateLimited` `false` and `rateLimitedSince` `null`
+- **THEN** its item has `rateLimited` `false`, `rateLimitedSince` `null` and `rateLimitedUntil` `null`
 
 ### Requirement: Bot items and sessions report traffic
 
@@ -34,13 +40,13 @@ THE service SHALL include in every bot item of `GET /v1/bots` and in the body of
 
 ### Requirement: The bot list filters on rate-limit state
 
-THE service SHALL accept the query parameter `rate_limited`, whose only valid value is `true`. With `rate_limited=true`, `GET /v1/bots` SHALL return only bots with an open stay, combined with the other filters as an AND.
+THE service SHALL accept the query parameter `rate_limited`, whose only valid value is `true`. With `rate_limited=true`, `GET /v1/bots` SHALL return only bots with `rateLimited` `true`, combined with the other filters as an AND.
 
 #### Scenario: Only rate-limited bots
 
-- **GIVEN** two bots, one with an open stay
+- **GIVEN** two bots, one with an open offense whose ban is active
 - **WHEN** a client requests `/v1/bots?rate_limited=true`
-- **THEN** the response contains only the bot with the open stay
+- **THEN** the response contains only the bot with the active ban
 
 #### Scenario: Invalid value
 
@@ -56,7 +62,7 @@ THE service SHALL accept the query parameter `rate_limited`, whose only valid va
 
 ### Requirement: The statistics document reports traffic totals and rate-limited sources
 
-THE service SHALL include in `GET /v1/stats` for the requested range the integers `totals.bytesIn` and `totals.bytesOut`, computed as stated in the `bot-traffic` capability, or `null`, and SHALL include `rateLimitedSources`, the number of open stays excluding suppressed addresses, independent of the range.
+THE service SHALL include in `GET /v1/stats` for the requested range the integers `totals.bytesIn` and `totals.bytesOut`, computed as stated in the `bot-traffic` capability, or `null`, and SHALL include `rateLimitedSources`, the number of open offenses whose ban has not expired, excluding suppressed addresses, independent of the range. The value is read from PostgreSQL only.
 
 #### Scenario: Range totals
 
@@ -66,7 +72,7 @@ THE service SHALL include in `GET /v1/stats` for the requested range the integer
 
 #### Scenario: Rate-limited sources
 
-- **GIVEN** three open stays, one of them for a suppressed address
+- **GIVEN** three open offenses with bans in the future, one of them for a suppressed address
 - **WHEN** a client requests `/v1/stats`
 - **THEN** `rateLimitedSources` is 2
 
