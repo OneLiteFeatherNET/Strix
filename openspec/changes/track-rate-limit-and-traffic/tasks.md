@@ -8,13 +8,13 @@
 
 - Inbound from `measure-connection-traffic` (Lanius): the `disconnect` attributes `lanius.bytes_in` and `lanius.bytes_out` and the counter `lanius_bytes_total{direction}`. Group 7 and the peak in group 9 need them on the live cluster; the rest of the change does not.
 - Inbound from `add-stats-api` and `add-bot-groups`: the `bots`, `sessions` and `suppressed_ips` tables, the `Suppress` and retention transactions, the cache, the error body and the leader loop. This change extends them and does not change their behaviour.
-- Outbound to Kubernetes-FLUX: the Secret, the environment variables, the CA file mount, the NetworkPolicy egress rule to `10.200.2.1:443` only, and the read-only OPNsense user. Those are operator steps in group 10 and are not part of the code pull request.
+- Outbound to Kubernetes-FLUX: the Secret, the environment variables, the CA file mount, the NetworkPolicy egress rule to `10.200.2.1:443` only, and the OPNsense API user with list, add and delete on `lanius_abuse`. Those are operator steps in group 10 and are not part of the code pull request.
 - The code pull request contains no file under `openspec/`. Checkboxes are ticked in a follow-up pull request.
 
 ## 0. Proposal and open questions
 
 - [ ] 0.1 (manual) Open the proposal pull request `docs(openspec): propose track-rate-limit-and-traffic` from branch `docs/escalating-bans`. It contains only `openspec/changes/track-rate-limit-and-traffic/`. Merge it before group 1 starts. Verification: `openspec validate track-rate-limit-and-traffic --strict` passes on `main`.
-- [ ] 0.2 (manual) Settle the open questions in `design.md` with the maintainer and, for 2, 3 and 4, the operator: the privilege of the API user (2), paging (3), the filter-reload behaviour measured on fw01 (4), the rule for sources without a bot row (5), the peak comparison per direction (6), the suppression and privacy wording (8) and the key scope for `strix ban` (9). Verification: the answers are written into `design.md` in the proposal pull request before the code pull request is opened.
+- [ ] 0.2 (manual) Settle open questions 2, 3, 4, 5 and 6 in `design.md` with the maintainer and, for 2, 3 and 4, the operator: the privilege of the API user (2), paging (3), the filter-reload measurement on fw01 (4), the rule for sources without a bot row (5) and the peak comparison per direction (6). Question 8 is closed in `design.md` (privacy wording). Verification: the answers are written into `design.md` in the proposal pull request before the code pull request is opened.
 
 ## 1. OPNsense client (red, green)
 
@@ -26,13 +26,13 @@ The client is a Go type with the base URL, the alias, the key, the secret, the C
 - [ ] 1.4 Red: an empty `rows` array is a successful empty membership, not an error.
 - [ ] 1.5 Red: HTTP 401, 403, 404 (unknown alias) and 500 each return an error that names the alias and the status and does not contain the secret or the full URL.
 - [ ] 1.6 Red: a response body that is not JSON, or lacks `rows`, is an error.
-- [ ] 1.7 Red: `RemoveAddress` sends `POST /api/firewall/alias_util/delete/lanius_abuse` with the form field `address=203.0.113.7` (form-encoded, not JSON), with the same Basic authentication.
-- [ ] 1.8 Red: `RemoveAddress` returns success only for a body `{"status":"done"}`; `{"status":"failed"}` and an HTTP 200 without `status` are errors.
-- [ ] 1.9 Red: `RemoveAddress` with a value that is not an IP address (`203.0.113.0/24`, `example.com`, an empty string) sends no request and returns an error.
+- [ ] 1.7 Red: `AddAddress` sends `POST /api/firewall/alias_util/add/lanius_abuse` with the form field `address=203.0.113.7` (form-encoded, not JSON), with the same Basic authentication.
+- [ ] 1.8 Red: `RemoveAddress` sends `POST /api/firewall/alias_util/delete/lanius_abuse` with the form field `address`; `AddAddress` and `RemoveAddress` return success only for a body `{"status":"done"}`; `{"status":"failed"}` and an HTTP 200 without `status` are errors.
+- [ ] 1.9 Red: `AddAddress` and `RemoveAddress` with a value that is not an IP address (`203.0.113.0/24`, `example.com`, an empty string) send no request and return an error.
 - [ ] 1.10 Red: a context deadline that is already expired makes each call return an error without a request reaching the server.
 - [ ] 1.11 Red: with a CA file, the client trusts the server certificate issued by that CA; without it, the server's self-signed certificate is rejected; with `insecureSkipVerify`, it is accepted.
-- [ ] 1.12 Red: the client has no method other than these two; a test asserts that the set of paths the fake server receives during a full reconciliation run is exactly the list and delete paths.
-- [ ] 1.13 Green: implement `ListAlias` and `RemoveAddress`. Verification: tests 1.1 to 1.12 pass.
+- [ ] 1.12 Red: the client has no other method; a test asserts that the paths the fake server receives during a full reconciliation run, including a re-add, are exactly the list, add and delete paths, and that `flush` is never called.
+- [ ] 1.13 Green: implement `ListAlias`, `AddAddress` and `RemoveAddress`. Verification: tests 1.1 to 1.12 pass.
 
 ## 2. Escalation schedule (red, green)
 
@@ -70,14 +70,15 @@ The reconciler takes the OPNsense client (an `httptest` server that serves a mut
 - [ ] 4.6 Red: after the server recovers, the next cycle retries the delete and closes the offense (request sequence checked).
 - [ ] 4.7 Red: a poll that answers HTTP 500 or times out changes nothing: no offense is recorded, no offense is released, no delete request is sent, and the failure is counted.
 - [ ] 4.8 Red: an unparsable poll response (not JSON, no `rows`) changes nothing, as 4.7.
-- [ ] 4.9 Red: a successful empty table closes no offense by itself; expired offenses are released through 4.4 only, and an active offense whose address is absent is counted in `strix_rate_limit_bans_not_enforced` and not re-added (no add request is sent in any case).
+- [ ] 4.9 Red: a filter reload has cleared the table: an open offense with `ban_until` in the future whose address is not listed gets one add request for that address; on `status` `done` the offense stays open, no removal request is sent, and `strix_rate_limit_bans_not_enforced` is 0.
+- [ ] 4.9a Red: the same reload with an add that answers `status` `failed` keeps the offense open, counts the failure in `strix_opnsense_readds_total{result="error"}`, keeps the gauge at 1, and retries the add in the next cycle (request sequence checked).
 - [ ] 4.10 Red: rollout: the first cycle on a table with `203.0.113.7` and `198.51.100.9` and no offenses records both as offense 1 detected at that first poll.
 - [ ] 4.11 Red: a network entry (`203.0.113.0/24`) is skipped and gets no offense; a log line counts the skipped entries.
 - [ ] 4.12 Red: a suppressed address listed on the server gets its offense recorded and, after its ban expires, its delete request is sent; the public read in the fake store excludes it from `rateLimitedSources`.
 - [ ] 4.13 Red: a replica without the leader lock sends no request and writes nothing; a replica that loses the lock during a cycle writes nothing after the loss.
 - [ ] 4.14 Red: with the fake clock, one poll per interval: no call before the first interval has passed, and exactly one call per interval after it.
 - [ ] 4.15 Red: the request log of a full run contains only the list and the delete paths, and the address of each delete request is a valid IP address.
-- [ ] 4.16 Green: implement the cycle, the store interface and the poller. Verification: tests 4.1 to 4.15 pass.
+- [ ] 4.16 Green: implement the cycle, the store interface and the poller. Verification: tests 4.1 to 4.15 and 4.9a pass.
 
 ## 5. Migration `0003` (integration)
 
@@ -136,21 +137,21 @@ API tests use the fake store from `add-stats-api` and assert field names, types 
 ## 10. Operations (manual, live checks)
 
 - [ ] 10.1 (manual) On fw01, with a test key: `GET /api/firewall/alias_util/list/lanius_abuse?rowCount=-1` returns every row of the table (count matches `pfctl -t lanius_abuse -T show`), and `POST /api/firewall/alias_util/delete/lanius_abuse` with form field `address` removes exactly one test entry and answers `status` `done`. Record the response shapes and the privilege the key needs in `design.md`, "Verified facts".
-- [ ] 10.2 (manual) Open question 2: read the privilege that covers `/api/firewall/alias_util/*` on fw01 for the key's user (effective privileges). Record whether it can also add, flush or change other aliases; if it can, note the risk in the pull request and keep the key only in the Secret.
+- [ ] 10.2 (manual) Open question 2: read the privilege that covers `/api/firewall/alias_util/*` on fw01 for the key's user (effective privileges). The key needs list, add and delete on `lanius_abuse`; record whether the same privilege also allows add, delete or flush on other aliases. If it does, note the risk in the pull request and keep the key only in the Secret.
 - [ ] 10.3 (manual) Run the Mimir query of design decision 10 against the live Mimir for the 24h, 7d and 30d ranges, after `measure-connection-traffic` is deployed, and record that the result is a number or `null` for each range.
 - [ ] 10.4 (manual) Kubernetes-FLUX: create the Secret with the key and secret, mount the CA file, add the environment variables, the egress NetworkPolicy to `10.200.2.1:443` only, and the scrape of `/metrics` from inside the cluster. The public route does not change.
-- [ ] 10.5 (manual) Filter reload check (open question 4): reload the filter on fw01 in a test window and record whether `lanius_abuse` entries survive. Record the result in `design.md`.
+- [ ] 10.5 (manual) Filter reload check (open question 4): reload the filter on fw01 in a test window and record how long `lanius_abuse` stays empty and whether the re-add restores every active ban. Record the result in `design.md`.
 
 ## 11. Metric and CLI (unit)
 
-- [ ] 11.1 Red: `GET /metrics` returns the Prometheus text format with the five series of `design.md` decision 8; `strix_opnsense_polls_total{result="error"}` and `strix_opnsense_removals_total{result="error"}` increase after a failed poll or removal (fake clock and fake server).
+- [ ] 11.1 Red: `GET /metrics` returns the Prometheus text format with the six series of `design.md` decision 8; `strix_opnsense_polls_total{result="error"}`, `strix_opnsense_removals_total{result="error"}` and `strix_opnsense_readds_total{result="error"}` increase after a failed poll, removal or re-add (fake clock and fake server).
 - [ ] 11.2 Red: the metric output contains no address, no secret and no URL.
 - [ ] 11.3 Red: `/metrics` is not part of the public route list; the test asserts that the public router does not register it.
 - [ ] 11.4 Red: `strix unban <ip>` on an open offense calls the delete request once, sets `released_at` and `released_by` `manual` on success, and writes nothing and exits non-zero when the delete answers `failed`.
 - [ ] 11.5 Red: `strix unban` with an invalid address exits non-zero and sends no request.
-- [ ] 11.6 Red: `strix ban <ip> --duration 24h` exits non-zero with the approval message and writes no row until the key scope of open question 9 is approved; with the approval recorded in the configuration, it inserts one offense with `ban_until` now plus 24 h (fake clock).
+- [ ] 11.6 Red: `strix ban <ip> --duration 24h` sends one add request for the address and inserts one offense with `ban_until` now plus 24 h (fake clock); when the add answers `status` `failed`, it exits non-zero and writes no row.
 - [ ] 11.7 Green: implement the metric writer, the internal endpoint and the subcommands. Verification: tests 11.1 to 11.6 pass.
 
 ## 12. Code pull request
 
-- [ ] 12.1 Open the code pull request `feat(api): manage escalating rate-limit bans and show traffic per bot` from the branch that carries groups 1 to 9 and 11, based on the remote main branch that contains the merged proposal. It contains no file under `openspec/`. Its description states the traffic figures as estimates, lists the operator steps of group 10 that it depends on, records the results of tasks 6.8, 10.1, 10.2 and 10.3, and states the key scope that the deployment uses.
+- [ ] 12.1 Open the code pull request `feat(api): manage escalating rate-limit bans and show traffic per bot` from the branch that carries groups 1 to 9 and 11, based on the remote main branch that contains the merged proposal. It contains no file under `openspec/`. Its description states the traffic figures as estimates, lists the operator steps of group 10 that it depends on, records the results of tasks 6.8, 10.1, 10.2 and 10.3, and states the key scope (list, add and delete on `lanius_abuse`) that the deployment uses.

@@ -86,6 +86,22 @@ WHEN an open offense's `ban_until` has passed, THE service SHALL remove the addr
 - **WHEN** the reconciliation runs
 - **THEN** the offense gets `released_at` and no removal call is made
 
+### Requirement: Active bans are re-added when a reload has cleared them
+
+WHEN a successful poll does not list the address of an open offense whose `ban_until` is in the future, THE service SHALL add the address to the alias through the add endpoint. WHEN the add call fails, THE service SHALL keep the offense open, SHALL count the failure in `strix_opnsense_readds_total{result="error"}`, and SHALL keep the address in the gauge `strix_rate_limit_bans_not_enforced` until a call succeeds.
+
+#### Scenario: Filter reload cleared the table
+
+- **GIVEN** an open offense for `203.0.113.7` with `ban_until` one hour ahead, and a table that no longer lists it
+- **WHEN** the reconciliation runs
+- **THEN** the service sends one add request for `203.0.113.7`, the offense stays open, and `strix_rate_limit_bans_not_enforced` is 0 after the add succeeds
+
+#### Scenario: Add fails after a reload
+
+- **GIVEN** the same state and the firewall API rejects the add
+- **WHEN** the reconciliation runs
+- **THEN** the offense stays open and `strix_rate_limit_bans_not_enforced` is 1
+
 ### Requirement: The database decides, and an API failure keeps the ban
 
 THE service SHALL treat the offense records as the source of truth for expiry. WHEN the removal call fails, THE service SHALL keep the offense open, SHALL leave the address in the table so that it stays blocked, and SHALL log and count the failure.
@@ -172,29 +188,35 @@ THE service SHALL provide the command `strix unban <ip>`, which removes the addr
 
 ### Requirement: Manual ban
 
-THE service SHALL provide the command `strix ban <ip> --duration <d>`, which records an offense whose `ban_until` is now plus `<d>`. The command SHALL NOT call the add endpoint of the firewall until the key scope in design, open question 9, is approved; until then it SHALL exit with a message that names that approval.
+THE service SHALL provide the command `strix ban <ip> --duration <d>`, which adds the address to the alias through the add endpoint and records an offense whose `ban_until` is now plus `<d>`. WHEN the add call fails, THE command SHALL exit with an error and SHALL NOT write a row.
 
-#### Scenario: Ban is refused before approval
+#### Scenario: Manual ban is enforced and recorded
 
-- **GIVEN** the key scope has not been approved
+- **GIVEN** the firewall API is reachable
 - **WHEN** the operator runs `strix ban 198.51.100.9 --duration 24h`
-- **THEN** the command exits with an error that names the approval and writes no row
+- **THEN** the address is added to the table and an offense with `ban_until` 24 hours after now is recorded
 
-### Requirement: The API client sends only the list and delete calls
+#### Scenario: Manual ban fails
 
-THE service SHALL call only `GET /api/firewall/alias_util/list/<alias>` and `POST /api/firewall/alias_util/delete/<alias>` for the reconciliation, send the address of a delete call as the form field `address`, and validate every address as an IP address before sending it. A delete result is successful only when the response body has `status` `done`.
+- **GIVEN** the firewall API is unreachable
+- **WHEN** the operator runs the same command
+- **THEN** the command exits with an error and no row is written
 
-#### Scenario: Delete with an invalid address
+### Requirement: The API client sends only the list, add and delete calls
+
+THE service SHALL call only `GET /api/firewall/alias_util/list/<alias>`, `POST /api/firewall/alias_util/add/<alias>` and `POST /api/firewall/alias_util/delete/<alias>` for the alias `lanius_abuse`, SHALL send the address of an add or delete call as the form field `address`, and SHALL validate every address as an IP address before sending it. An add or delete result is successful only when the response body has `status` `done`.
+
+#### Scenario: Invalid address
 
 - **GIVEN** an entry that is not an IP address
-- **WHEN** the client prepares a delete call
+- **WHEN** the client prepares an add or delete call
 - **THEN** no request is sent
 
-#### Scenario: Delete reports failed
+#### Scenario: Add or delete reports failed
 
-- **GIVEN** the delete endpoint returns `status` `failed`
+- **GIVEN** the endpoint returns `status` `failed`
 - **WHEN** the reconciler processes the result
-- **THEN** the removal is counted as an error and the offense stays open
+- **THEN** the call is counted as an error and the offense stays open
 
 ### Requirement: Poll failures are logged and counted, and the API keeps answering
 
@@ -238,7 +260,7 @@ THE service SHALL verify the TLS certificate of the firewall. It SHALL trust the
 
 ### Requirement: Metric exposition is internal
 
-THE service SHALL serve `GET /metrics` on the internal listener only, next to `/healthz` and `/readyz`, and the public route SHALL NOT publish it. The metric series are `strix_opnsense_polls_total{result}`, `strix_opnsense_removals_total{result}`, `strix_opnsense_last_success_timestamp_seconds`, `strix_rate_limited_sources` and `strix_rate_limit_bans_not_enforced`.
+THE service SHALL serve `GET /metrics` on the internal listener only, next to `/healthz` and `/readyz`, and the public route SHALL NOT publish it. The metric series are `strix_opnsense_polls_total{result}`, `strix_opnsense_removals_total{result}`, `strix_opnsense_readds_total{result}`, `strix_opnsense_last_success_timestamp_seconds`, `strix_rate_limited_sources` and `strix_rate_limit_bans_not_enforced`.
 
 #### Scenario: Last success
 

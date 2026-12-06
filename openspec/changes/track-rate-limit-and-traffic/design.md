@@ -10,7 +10,7 @@ Checked on 2026-12-06 in the OPNsense core source on the `master` branch (`src/o
 
 - **List:** `GET https://<fw01>/api/firewall/alias_util/list/<alias>` runs `configdpRun("filter list table", [alias])`, which runs `pfctl -t <alias> -vT show`. The result goes through `searchRecordsetBase`: `{"total": N, "rowCount": N, "current": 1, "rows": [{"ip": "..."}]}`. Paging parameters are read from the request; the design sends `rowCount=-1`. Whether that returns every row is open question 3.
 - **Delete:** `POST https://<fw01>/api/firewall/alias_util/delete/<alias>` with the form field `address=<ip>`. The code reads it with `$this->request->getPost("address")` after checking `isPost()` and `hasPost("address")`; **a JSON body is not read**, so the request is form-encoded. For an alias of type `host` or `network` the address is also removed from the saved configuration; for other types (`lanius_abuse` is a pf overload target, not necessarily a configured alias) only the live table entry is removed by `configdpRun("filter delete table", [alias, address])`. Success returns `{"status": "done"}`; a missing POST or field returns `{"status": "failed"}`. **The delete action does not validate the address format**, so Strix validates every address as `netip.Addr` before sending it.
-- **Add (not used in this change's key scope):** `POST /api/firewall/alias_util/add/<alias>` with `address`. It validates the address against `[^0-9a-f:./_]` and returns `not_an_address` on a mismatch; `failed` with `nonexistent alias` for an unknown alias. Needed only by the manual `strix ban` (decision 6).
+- **Add:** `POST /api/firewall/alias_util/add/<alias>` with `address`. It validates the address against `[^0-9a-f:./_]` and returns `not_an_address` on a mismatch; `failed` with `nonexistent alias` for an unknown alias. Used by the re-add of active bans (decision 4) and by `strix ban` (decision 6).
 - **Flush:** `POST /api/firewall/alias_util/flush/<alias>` empties the table. Strix never calls it.
 - **Authentication:** HTTP Basic with the API key as user name and the API secret as password. The docs state that the owner of the key must have the endpoint in its "Effective Privileges", and that the privileges are the page-level ACLs, which are checked per URL pattern.
 - **Privilege:** the ACL pattern that covers `/api/firewall/alias_util/*` could not be read from the source tree in this check (the ACL location was not at the paths tried). Open question 2 requires reading the privilege that covers it on fw01 (System ▸ Access ▸ Users, effective privileges) before the code pull request.
@@ -24,6 +24,7 @@ Other facts: Mimir is at `mimir-gateway.grafana.svc.cluster.local`, multitenancy
 
 - Every offense of a rate-limited source is recorded once, with its time and its ban length; the ban length grows with the number of offenses in a 30-day window.
 - Expired bans are removed from the firewall table, and the database decides; the public API reads the database only.
+- Active bans are re-added when a filter reload has cleared the table, so bans survive a reload.
 - A failed firewall call never breaks an API response, never releases a ban early, and never opens a false offense.
 - Bot views and `/v1/stats` show the ban state, the offense count, the traffic of each bot and the traffic totals and peak of the range.
 - The feature is off unless configured, and it adds no third-party dependency.
@@ -53,7 +54,7 @@ Options:
 
 1. **A cron job or script on fw01** that reads the table, tracks offenses and runs `pfctl -T delete` after the ban. Rejected: hand-written shell or PHP on the firewall that the operator maintains, not Git-managed or tested, its history would live in a file on fw01, and a lost file loses the offense counts.
 2. **pf-native expiry** (`pfctl -t lanius_abuse -T expire <seconds>`). Rejected: one fixed duration for every entry, so no escalation, no history, and the duration would be a global setting of the firewall.
-3. **A Strix reconciler inside the ingester, using the OPNsense API.** Chosen. The logic is Go code in the repository, covered by F.I.R.S.T. tests, its history is in PostgreSQL with the rest of the bot data, and fw01 gets no new script. Strix only ever uses the list and delete actions of one alias (decision 5).
+3. **A Strix reconciler inside the ingester, using the OPNsense API.** Chosen. The logic is Go code in the repository, covered by F.I.R.S.T. tests, its history is in PostgreSQL with the rest of the bot data, and fw01 gets no new script. Strix only ever uses the list, add and delete actions of one alias (decision 5).
 
 Decision: option 3. Consequence: the ban state depends on PostgreSQL and on the API key; if either is missing, nothing is removed, and the ban lasts longer.
 
@@ -76,7 +77,7 @@ The reconciler runs inside the ingester's leader loop (the advisory lock of `lea
 3. **Expiry.** For each open offense row with `ban_until <= now`:
    - if the address is still in `T`, call `POST .../delete/<alias>` with `address`; on `status: done`, set `released_at` and `released_by = expiry`; on any other result, keep the row open and count the failure (the address stays blocked: fail closed);
    - if the address is not in `T` (already gone, for example after a filter reload), set `released_at` without a call.
-4. **Drift.** An open row with `ban_until > now` whose address is not in `T` is counted in the gauge `strix_rate_limit_bans_not_enforced` and logged with the address count, not the addresses. Strix does not re-add it: re-adding needs the add action, outside the key scope (open question 4).
+4. **Enforcement.** An open row with `ban_until > now` whose address is not in `T` (a filter reload or an alias change cleared it) is re-added: `POST .../add/<alias>` with `address`. On `status: done` the re-add is counted in `strix_opnsense_readds_total{result="ok"}`; otherwise it is counted with `result="error"`, logged, and retried in the next cycle. The gauge `strix_rate_limit_bans_not_enforced` is the number of active bans still not in the table after the cycle, including those whose re-add failed.
 
 **Rollout.** The first successful poll of a deployed reconciler sees every address that is already in the table, with no open offense row, and records each as offense 1 detected at that first sight (the lookback count is 0). This is the same rule as step 2, so no special case is needed; the test covers it.
 
@@ -84,15 +85,15 @@ The reconciler runs inside the ingester's leader loop (the advisory lock of `lea
 
 ### 5. Key scope and fail-closed behaviour
 
-- The OPNsense key is used for two actions only: `GET .../list/<alias>` and `POST .../delete/<alias>`, both for the alias `lanius_abuse` (configured with `STRIX_OPNSENSE_ALIAS`). The client has no other method, and Strix never calls `add` or `flush` except the manual `ban` path of decision 6, which is blocked until the maintainer approves the key scope.
+- The OPNsense key is used for three actions only: `GET .../list/<alias>`, `POST .../add/<alias>` and `POST .../delete/<alias>`, all for the alias `lanius_abuse` (configured with `STRIX_OPNSENSE_ALIAS`). The client has no other method: `flush` is never called, and no other alias is touched. The key scope is list, add and delete, as decided by the maintainer.
 - The alias utility's privilege cannot yet be shown to be limited to one alias (open question 2). If the live check finds that the key can also change other aliases, that is documented as a risk in the code pull request and the key lives only in the Secret.
-- **Fail closed:** when a removal fails or the API is unreachable, the address stays in the table, so the ban lasts longer. The failure is logged with the alias and the HTTP status, never with the secret or the full URL; it is counted in `strix_opnsense_removals_total{result="error"}` or `strix_opnsense_polls_total{result="error"}`.
+- **Fail closed:** when a removal or a re-add fails, or the API is unreachable, the address keeps its last state: a failed removal leaves it listed, so the ban lasts longer; a failed re-add leaves it unlisted until the next cycle. The failure is logged with the alias and the HTTP status, never with the secret or the full URL, and counted in `strix_opnsense_removals_total{result="error"}`, `strix_opnsense_readds_total{result="error"}` or `strix_opnsense_polls_total{result="error"}`.
 - **Network:** the only destination is `https://10.200.2.1:443`. Flux allows exactly this egress from the `lanius` namespace (see Impact).
 
 ### 6. Manual overrides
 
 - `strix unban <ip>`: validates the address, calls `POST .../delete/<alias>` (the same call as expiry), and on `status: done` sets `released_at` and `released_by = manual` on the open row. The history stays. If the call fails, the command exits with an error and writes nothing, so the database never says released while the address is still in the table. If no open row exists, the command still removes the table entry and records nothing.
-- `strix ban <ip> --duration <d>`: inserts an offense row with `released_by` `NULL`, `ban_until` `now + d`, and an offense number counted like an automatic one. Its firewall step is the add action. **This is outside the key scope the maintainer set**, so the code pull request ships `strix ban` only after the maintainer approves adding the add action to the key (open question 9). Until then the command refuses to run with a message that names the missing approval.
+- `strix ban <ip> --duration <d>`: validates the address, calls `POST .../add/<alias>` with `address`, and on `status: done` inserts an offense row with `released_by` `NULL`, `ban_until` `now + d`, and an offense number counted like an automatic one. If the add call fails, the command exits with an error and writes no row, so the database never says banned while pf does not enforce the ban.
 - Race: a poll that runs during `unban` may still see the address; the next cycle sees it absent and nothing happens. An address that is unbanned and listed again in the same window is a new offense.
 
 ### 7. Traffic: per session, totals on the bot
@@ -109,6 +110,7 @@ The metric is served at `GET /metrics` on the internal listener only; the Ingres
 
 - `strix_opnsense_polls_total{result="ok"|"error"}`
 - `strix_opnsense_removals_total{result="ok"|"error"}`
+- `strix_opnsense_readds_total{result="ok"|"error"}`
 - `strix_opnsense_last_success_timestamp_seconds`
 - `strix_rate_limited_sources` (open bans excluding suppressed addresses)
 - `strix_rate_limit_bans_not_enforced` (decision 4, step 4)
@@ -164,6 +166,7 @@ Freshness: ban state is up to one poll interval old, plus up to 60 seconds of ca
 |---|---|---|
 | `GET /api/firewall/alias_util/list/lanius_abuse?rowCount=-1` with Basic auth | OPNsense fw01 | No. Endpoint and response shape verified in the OPNsense source and documentation. Live check: task 10.1. |
 | `POST /api/firewall/alias_util/delete/lanius_abuse` with form field `address` | OPNsense fw01 | No. Endpoint, method, field and `status` values verified in the source. Live check: task 10.1. |
+| `POST /api/firewall/alias_util/add/lanius_abuse` with form field `address` | OPNsense fw01 | No. Endpoint, field and `status` values verified in the source. Live check: task 10.1. |
 | `max_over_time(sum(rate(lanius_bytes_total[5m]))[<range>:5m]) * 8` | Mimir, instant query | No. Live check: task 10.3. |
 | Offense insert, expiry update, `unban` update in one transaction per cycle | PostgreSQL | No. Tested against PostgreSQL through Testcontainers (tasks 5 and 6). |
 | `SUM(bytes_in)`/`SUM(bytes_out)` over `sessions` by `started_at` | PostgreSQL | No. Plan check in task 6.8. |
@@ -175,8 +178,8 @@ Freshness: ban state is up to one poll interval old, plus up to 60 seconds of ca
 - Positive: the reconciler is Git-managed and tested; fw01 gets no script, and the history is in PostgreSQL.
 - Positive: the public API never touches the firewall, so a firewall outage cannot break the site.
 - Positive: traffic fields are nullable, so the change is correct before Lanius sends bytes.
-- Negative: the key can delete entries from `lanius_abuse`, and its privilege may be broader than that alias (open question 2).
-- Negative: a filter reload that empties the table lifts bans until the address offends again, and Strix can only report that (decision 4, step 4; open question 4).
+- Negative: the key can add and delete entries of `lanius_abuse`, and its privilege may be broader than that alias (open question 2).
+- Negative: a filter reload that empties the table lifts the bans until the next cycle re-adds them, at most one poll interval (decision 4, step 4; open question 4).
 - Negative: the database now decides, so a PostgreSQL restore to an older state can re-open or re-count offenses; the restore procedure of CloudNativePG applies.
 - Negative: the history holds more addresses than the `bots` table (sources that never reached Lanius), so the stats and the bot list can disagree on the count of bots (open question 5).
 
@@ -185,10 +188,9 @@ Freshness: ban state is up to one poll interval old, plus up to 60 seconds of ca
 1. **Network reachability of the fw01 API from the `lanius` namespace.** The NetworkPolicy must allow egress to `10.200.2.1:443` only. Check that the cluster's default-deny egress applies to the namespace and that the fw01 certificate covers the address `10.200.2.1` (SAN) or the CA file is provided. Owner: Kubernetes-FLUX.
 2. **The privilege of the API user (manual operator step).** Read the OPNsense privilege that covers `/api/firewall/alias_util/*` on fw01 (System ▸ Access ▸ Users, effective privileges of the key's user). If it also covers `add`, `flush` or other aliases, record the risk in the pull request. Strix never creates users.
 3. **Paging.** Confirm on fw01 that `rowCount=-1` returns every row. If it does not, the poller pages with `current` and `rowCount` until `rows` is complete.
-4. **Filter reload clears the table.** If a filter reload or an alias change empties the pf table, every open ban stays open in the database, its address is no longer blocked, and the drift gauge rises. Measure this on fw01 before the code pull request. Strix cannot re-add without the add action; the decision is whether to approve it (open question 9).
+4. **Filter reload clears the table.** If a filter reload or an alias change empties the pf table, the open bans stay open in the database and the reconciler re-adds them in the next cycle (decision 4, step 4). Measure on fw01 how long the table stays empty and whether the re-add restores the entries (task 10.5). The gap is at most one poll interval.
 5. **Rate-limited sources without a bot row.** A source may enter the table before it has any session in Lanius, so it has no `bots` row, no ASN and no country. Options: (a) count it in `rateLimitedSources` only, as proposed; (b) create a bot row with zero sessions. (b) would invent a profile with no data, so (a) is proposed. The maintainer confirms (a).
 6. **Peak per direction.** The query sums inbound and outbound bytes. A full-duplex 1 Gbit/s link has capacity per direction, so the comparison with `linkCapacityBitsPerSecond` might use the larger of the two directions (`max(sum by (direction)(...))`). Decide with the maintainer before the stats are shown as saturation.
 7. **Open sessions.** A session whose disconnect record never arrives (Lanius restart) has no bytes and counts as zero in the totals. Confirm that the undercount is acceptable for the website's estimate.
-8. **Privacy notice and suppression.** The ban history stores addresses of blocked sources and keeps them after suppression, because the firewall still enforces the ban. The legitimate-interest assessment (`add-stats-api`) must cover rate-limited sources and the enforcement reason; the privacy notice text must say that suppressed addresses are hidden from the public site but kept for enforcement until the 365-day retention.
-9. **Key scope for `strix ban` and manual add.** `strix ban` needs the add action. The maintainer decides: (a) keep the key to list and delete, and `strix ban` stays disabled, the manual ban is done in the OPNsense GUI; or (b) add `add` to the key's privileges for `lanius_abuse`, which widens the key and needs the answer to question 2 first.
-10. **Escalation constants.** The defaults (1 h, 6 h, 24 h, 7 d, 30 d; lookback 30 d) are the maintainer's decision of 2026-12-06. Confirm that the 365-day retention of offense rows is compatible with the 30-day lookback (it is, since the lookback only reads the last 30 days).
+8. **Closed (2026-12-06): suppression and privacy.** Suppressed addresses stay enforced and are hidden from public output and from the counts (decision 4). The website's privacy text must say, in one sentence: "Source addresses that our firewall temporarily blocked for abusive connection rates are stored for up to 365 days for IT security research and to enforce those blocks, and they are not shown on this site once they have been suppressed."
+9. **Escalation constants.** The defaults (1 h, 6 h, 24 h, 7 d, 30 d; lookback 30 d) are the maintainer's decision of 2026-12-06. Confirm that the 365-day retention of offense rows is compatible with the 30-day lookback (it is, since the lookback only reads the last 30 days).
