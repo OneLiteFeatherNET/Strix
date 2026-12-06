@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.2.2...v1.3.0) (2026-12-06)
+
+
+### Features
+
+* **api:** expose usernames and shortened client uuids of login attempts ([#20](https://github.com/OneLiteFeatherNET/Strix/issues/20)) ([a883f2b](https://github.com/OneLiteFeatherNET/Strix/commit/a883f2b6df30fc35de5c94c9bf2658b154d2d392))
+
+
+### Documentation
+
+* **openspec:** add escalating bans to track-rate-limit-and-traffic ([#21](https://github.com/OneLiteFeatherNET/Strix/issues/21)) ([d3e0c5d](https://github.com/OneLiteFeatherNET/Strix/commit/d3e0c5dd89c7d4a2b469283d99918c763ca4a160))
+* **openspec:** propose expose-login-identity ([#17](https://github.com/OneLiteFeatherNET/Strix/issues/17)) ([73df0f0](https://github.com/OneLiteFeatherNET/Strix/commit/73df0f0e5b70cb6c39031600860dbb76645cd000))
+* **openspec:** propose track-rate-limit-and-traffic ([#18](https://github.com/OneLiteFeatherNET/Strix/issues/18)) ([945bff7](https://github.com/OneLiteFeatherNET/Strix/commit/945bff71e667d613ba1f1235cd8d04f66d58d886))
+
 ## [1.2.2](https://github.com/OneLiteFeatherNET/Strix/compare/v1.2.1...v1.2.2) (2026-12-06)
 
 
