@@ -13,3 +13,6 @@ coverage.*
 
 # Local secrets
 *.env
+
+# Location databases are fetched at image build time, never committed
+*.mmdb
