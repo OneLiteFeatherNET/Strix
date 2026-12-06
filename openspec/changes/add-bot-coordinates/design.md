@@ -8,7 +8,7 @@ Facts checked in the repository on the `main` branch (2026-12-06):
 - `internal/ingest/contract.go` names the provisional attributes `geo.country` and `geo.asn` that Lanius sends. There is no location attribute.
 - `Dockerfile` builds one static binary and copies it onto `gcr.io/distroless/static-debian12:nonroot`. There is no geo stage and no data file.
 - `go.mod` contains no reader for the MaxMind DB format.
-- The reference Lanius `Dockerfile` named in the brief is not in the local checkout: `/mnt/projects/oss/onelitefeather/Lanius` holds only `LICENSE` and `.claude`. The only DB-IP usage found in the repositories is Blackhole's `backend-geoip-refresh` CronJob. It downloads `dbip-asn-lite-<YYYY-MM>.mmdb.gz` and `dbip-country-lite-<YYYY-MM>.mmdb.gz` from a base URL (`values.yaml`) at runtime. It does not use a City file and it has no checksum step in the build. This design therefore takes the naming pattern from Blackhole and the build-time checksum pattern from the brief, and states this as an open question (1).
+- Lanius already bakes DB-IP Lite country and ASN files into its image (`Dockerfile` on Lanius `main`, stage `geo`): it downloads `https://download.db-ip.com/free/dbip-<name>-lite-<YYYY-MM>.mmdb.gz` for `DBIP_MONTH` (default: the build month), checks gzip integrity, verifies an optional pinned `DBIP_*_SHA256`, writes `SHA256SUMS` and an `ATTRIBUTION.txt`. DB-IP publishes no checksum list, so a pin is optional. Strix copies this stage for the City file.
 - The bot-view cache is 60 seconds (`botViewTTL`), the statistics cache is five minutes (`statsTTL`), and an error body is `{"error": "<message>"}` (`writeError`).
 
 ## Decision drivers
@@ -44,7 +44,7 @@ Option 2.
 Migration `0005_bot_coordinates.sql`:
 
 - `ALTER TABLE bots ADD COLUMN lat numeric(3,1) NULL, ADD COLUMN lon numeric(4,1) NULL, ADD COLUMN coords_built_at timestamptz NULL`, with `CHECK (lat BETWEEN -90 AND 90)` and `CHECK (lon BETWEEN -180 AND 180)`.
-- `coords_built_at` is an addition to the brief. It is needed for two rules: a stored value is replaced only by a newer database build, and a bot without an entry is not looked up again for the same build. Without it both rules would need a full database read or an endless retry of the bots without an entry. The maintainer should confirm this addition (open question 4).
+- `coords_built_at` is an addition to the brief. It is needed for two rules: a stored value is replaced only by a newer database build, and a bot without an entry is not looked up again for the same build. Without it both rules would need a full database read or an endless retry of the bots without an entry. Confirmed (settled question 4).
 - Writes are decided in SQL, in the same upsert that writes the bot row, so that the rule is the same in ingestion and in the backfill:
   - `lat`, `lon` and `coords_built_at` take the new values when `bots.coords_built_at IS NULL` or `bots.coords_built_at < EXCLUDED.coords_built_at`.
   - Otherwise the stored values stay.
@@ -72,7 +72,7 @@ Bot list rows, bot detail, the items of `GET /v1/activity` and the activity stre
 
 | Parameter | Values | Default | Other values |
 |---|---|---|---|
-| `range` | `24h`, `7d`, `30d` | `24h` (open question 2) | 400 |
+| `range` | `24h`, `7d`, `30d` | `24h` | 400 |
 
 Response:
 
@@ -111,7 +111,7 @@ Errors: a `range` that is missing (when the default applies, it is not an error)
 
 The Strix change adds fields and one endpoint. The website's client rejects unknown fields, so the order matters:
 
-1. Launchpad `add-threat-globe` is released first. It must accept `lat` and `lon` and must accept `null` for them. Until a Strix release contains this change, the globe receives no coordinates and falls back to the country.
+1. Launchpad `add-threat-globe` is released first. It must accept `lat` and `lon` and must accept `null` for them. Until a Strix release contains this change, the globe receives no coordinates and shows its empty state.
 2. The Strix code pull request is merged and released through release-please. The image is built with the current `DBIP_MONTH` and `DBIP_CITY_SHA256`.
 3. Kubernetes-FLUX routes `/v1/map` through the Cloudflare Tunnel Ingress. The route is a prefix path, as for `/v1/groups`.
 4. Strix is deployed. The backfill runs until no bot has `coords_built_at` older than the build.
@@ -138,11 +138,13 @@ Verified against a live backend: **no**. Q1 to Q4 are verified against PostgreSQ
 - A new module is in `go.mod`. It is a reader for a documented file format and has no runtime dependencies of its own.
 - The public contract gains fields and one endpoint. The rollout order above is mandatory.
 
-## Open Questions
+## Settled Questions
 
-1. **Download source and checksum.** The base URL is the one Blackhole uses (`GEOIP_BASE_URL`), and the file name follows its pattern. The SHA256 value must be taken from the published file and confirmed by the maintainer before the first build. The reference Lanius `Dockerfile` that the brief mentions does not exist in the local checkout; if the maintainer has it elsewhere, the geo stage is adjusted to it. (Maintainer, before the code pull request.)
-2. **Default range of `GET /v1/map`.** This design proposes `24h` when `range` is absent. The maintainer chooses the default and whether `7d` should be the default for the globe.
-3. **Backfill size and pace.** The default batch is 500 bots per leader tick. The tick interval is the existing one. At that pace, the backfill of 100 000 bots takes a few hours. The maintainer confirms the batch size.
-4. **`coords_built_at`.** Added beyond the brief for the reasons above. The maintainer confirms or removes it.
-5. **Index on `coords_built_at`.** Decided by the plan check of task 8.1, not in advance.
-6. **Map counting rule.** The rule counts sessions in the range and bots by coordinate. The maintainer confirms that a bot that moved to another coordinate after a database build counts only at its current coordinate.
+Settled by the maintainer's session on 2026-12-06:
+
+1. **Download source and checksum.** Same as the Lanius geo stage: `https://download.db-ip.com/free/dbip-city-lite-${DBIP_MONTH}.mmdb.gz`, `DBIP_MONTH` defaults to the build month, gzip integrity check, optional pin `DBIP_CITY_SHA256` (the build fails on a mismatch when it is set), `SHA256SUMS` and `ATTRIBUTION.txt` next to the file. The City file is large (well over 100 MB), so the image grows accordingly; a failed Harbor push of the large layer is retried with `gh run rerun --failed`.
+2. **Default range of `GET /v1/map`.** `24h`. The globe requests `range=24h` explicitly.
+3. **Backfill batch.** 500 bots per leader tick, as proposed.
+4. **`coords_built_at`.** Kept, for the reasons above.
+5. **Index on `coords_built_at`.** Decided by the plan check of task 8.1.
+6. **Map counting rule.** Confirmed: a bot counts only at its current coordinate.

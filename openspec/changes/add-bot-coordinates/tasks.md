@@ -11,10 +11,10 @@
 - Outbound to Kubernetes-FLUX: the path prefix `/v1/map` through the Cloudflare Tunnel Ingress, after the Strix release. See group 10.
 - The code pull request contains no file under `openspec/`. Checkboxes are ticked in a follow-up pull request.
 
-## 0. Proposal and open questions
+## 0. Proposal
 
 - [ ] 0.1 (manual) Open the proposal pull request `docs(openspec): propose add-bot-coordinates` from branch `docs/propose-bot-coordinates`. It contains only `openspec/changes/add-bot-coordinates/`. Merge it before group 1 starts. Verification: `openspec validate add-bot-coordinates --strict` passes on `main`.
-- [ ] 0.2 (manual) Settle open questions 1 to 6 in `design.md` with the maintainer: the DB-IP download source and SHA256 value (1; the Lanius reference Dockerfile is not in the local checkout), the default range of `/v1/map` (2), the backfill batch size (3), the `coords_built_at` column (4), the map counting rule (6). Question 5 is settled by task 8.1. Verification: the answers are written into `design.md` in the proposal pull request before the code pull request is opened.
+- [ ] 0.2 Confirm that the code follows the settled questions in `design.md` (download source and optional checksum as in the Lanius geo stage, default range `24h`, batch 500, `coords_built_at`, counting rule).
 - [ ] 0.3 (manual) Confirm that the Launchpad release that accepts `lat` and `lon` and `null` for them is planned before the Strix release, and record its version in the code pull request description. Verification: the release order of group 10 is agreed.
 
 ## 1. Rounding and lookup package (red, green)
@@ -103,7 +103,7 @@ Unit tests use a fake store that counts calls and records the range and the cuto
 
 ## 9. Image: geo stage (build, manual check)
 
-- [ ] 9.1 Add a geo stage to `Dockerfile`: a pinned Alpine base; `ARG DBIP_MONTH` and `ARG DBIP_CITY_SHA256` with defaults; download `dbip-city-lite-${DBIP_MONTH}.mmdb.gz` from the base URL of open question 1; `sha256sum -c`; decompress to `/geo/dbip-city-lite.mmdb`; mode `0444`. The final stage copies it into `/geo/`. Verification: the build succeeds with the correct checksum.
+- [ ] 9.1 Add a geo stage to `Dockerfile`: a pinned Alpine base; `ARG DBIP_MONTH` and `ARG DBIP_CITY_SHA256` with defaults; download `https://download.db-ip.com/free/dbip-city-lite-${DBIP_MONTH}.mmdb.gz` (month defaults to the build month) as in the Lanius geo stage; `gzip -t`; `sha256sum -c` when `DBIP_CITY_SHA256` is set; write `SHA256SUMS` and `ATTRIBUTION.txt`; decompress to `/geo/dbip-city-lite.mmdb`; mode `0444`. The final stage copies it into `/geo/`. Verification: the build succeeds with the correct checksum.
 - [ ] 9.2 (manual, through `heavy`) Build the image once with a wrong `DBIP_CITY_SHA256` and confirm that the build fails; build once with the correct value and confirm that the container starts as UID 65532 and reads the file. Record the image size with and without the file in the code pull request description.
 - [ ] 9.3 Confirm that `STRIX_GEOIP_CITY_PATH` in the `Dockerfile` default matches the path copied by the geo stage.
 
@@ -111,7 +111,7 @@ Unit tests use a fake store that counts calls and records the range and the cuto
 
 The order is mandatory. The website rejects unknown fields.
 
-- [ ] 10.1 (manual) Release Launchpad `add-threat-globe` first. It accepts `lat` and `lon`, accepts `null` for them, and falls back to the country when they are absent. Verification: the release is live before step 10.2.
+- [ ] 10.1 (manual) Release Launchpad `add-threat-globe` first. It accepts `lat` and `lon`, accepts `null` for them, and shows an empty globe when they are absent. Verification: the release is live before step 10.2.
 - [ ] 10.2 (manual) Release Strix through release-please. Confirm the image was built with the current `DBIP_MONTH` and `DBIP_CITY_SHA256`.
 - [ ] 10.3 (manual) Kubernetes-FLUX pull request: route the path prefix `/v1/map` through the Cloudflare Tunnel Ingress, as for `/v1/groups`. Verification: `GET /v1/map?range=24h` answers 200 through the public host.
 - [ ] 10.4 (manual) Deploy Strix. Watch the backfill until no bot has `coords_built_at` older than the running build (a count query by the operator, no addresses in the output). Verification: the count is zero.
