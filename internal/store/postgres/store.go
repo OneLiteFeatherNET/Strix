@@ -128,6 +128,10 @@ func mergeSessions(updates []store.SessionUpdate) []store.SessionUpdate {
 		if u.Brand != nil {
 			m.Brand = u.Brand
 		}
+		if u.ClientUUID != nil {
+			m.ClientUUID = u.ClientUUID
+			m.ClientUUIDKind = u.ClientUUIDKind
+		}
 		if u.Stage > m.Stage {
 			m.Stage = u.Stage
 		}
@@ -150,15 +154,16 @@ func sortedUnique(addrs []netip.Addr) []netip.Addr {
 	return out
 }
 
-// scanBot reads one row in the order of botColumns.
-func scanBot(r scanner) (store.BotRow, error) {
+// scanBot reads one row in the order of botColumns, followed by the destinations of identity.
+func scanBot(r scanner, identity ...any) (store.BotRow, error) {
 	var (
 		row      store.BotRow
 		ip       netip.Addr
 		maxStage int16
 	)
-	err := r.Scan(&ip, &row.ASN, &row.ASOrg, &row.Country, &row.FirstSeen, &row.LastSeen,
-		&row.Sessions, &maxStage, &row.LastBrand, &row.Usernames)
+	dest := []any{&ip, &row.ASN, &row.ASOrg, &row.Country, &row.FirstSeen, &row.LastSeen,
+		&row.Sessions, &maxStage, &row.LastBrand, &row.Usernames}
+	err := r.Scan(append(dest, identity...)...)
 	if err != nil {
 		return store.BotRow{}, err
 	}
@@ -169,8 +174,12 @@ func scanBot(r scanner) (store.BotRow, error) {
 	return row, nil
 }
 
-// sessionColumns lists the session columns in the order that botSessions and Activity read them.
-const sessionColumns = "s.session_id, s.started_at, s.ended_at, s.duration_ms, s.protocol_version, s.intent, s.server_address, s.username, s.brand, s.stage"
+// clientUUIDPrefixSQL is the first eight hex characters of the client UUID of session s, NULL without one.
+const clientUUIDPrefixSQL = "left(replace(s.client_uuid::text, '-', ''), 8)"
+
+// sessionColumns lists the session columns in the order that botSessions and Activity read them. The
+// client UUID is published as its first eight characters only, so the full value is never selected.
+const sessionColumns = "s.session_id, s.started_at, s.ended_at, s.duration_ms, s.protocol_version, s.intent, s.server_address, s.username, s.brand, s.stage, " + clientUUIDPrefixSQL + ", s.client_uuid_kind"
 
 // errNegativeLimit reports a limit below zero, which PostgreSQL would reject with a less clear error.
 var errNegativeLimit = errors.New("store: limit must not be negative")

@@ -37,8 +37,9 @@ type Memory struct {
 
 // sessionRow is a stored session. Its view never carries events.
 type sessionRow struct {
-	ip   netip.Addr
-	view store.SessionView
+	ip         netip.Addr
+	view       store.SessionView
+	clientUUID *string // the full client UUID; never copied into a view
 }
 
 // storedEvent is a stored event with the session and address it belongs to.
@@ -229,9 +230,22 @@ func (m *Memory) BotsByAddress(_ context.Context, ips []netip.Addr) ([]store.Bot
 		if !ok || m.isSuppressed(ip) {
 			continue
 		}
-		out = append(out, cloneBot(bot))
+		bot = cloneBot(bot)
+		bot.ClientUUIDPrefix, bot.ClientUUIDKind = latestClientIdentity(m.sessionsOf(ip))
+		out = append(out, bot)
 	}
 	return out, nil
+}
+
+// latestClientIdentity returns the prefix and kind of the first session that has a client UUID. The
+// sessions must be newest first.
+func latestClientIdentity(sessions []*sessionRow) (prefix, kind *string) {
+	for _, s := range sessions {
+		if s.view.ClientUUIDPrefix != nil {
+			return copyPtr(s.view.ClientUUIDPrefix), copyPtr(s.view.ClientUUIDKind)
+		}
+	}
+	return nil, nil
 }
 
 // matchesSessionFilters reports whether a bot matches the ASN filter and each session filter. Every
@@ -623,7 +637,20 @@ func (m *Memory) upsertSession(su store.SessionUpdate) netip.Addr {
 	setIfSet(&v.ServerAddress, su.ServerAddress)
 	setIfSet(&v.Username, su.Username)
 	setIfSet(&v.Brand, su.Brand)
+	if su.ClientUUID != nil {
+		// The kind belongs to the UUID of its update, so both are replaced together.
+		row.clientUUID = copyPtr(su.ClientUUID)
+		v.ClientUUIDPrefix = clientUUIDPrefix(*su.ClientUUID)
+		v.ClientUUIDKind = copyPtr(su.ClientUUIDKind)
+	}
 	return row.ip
+}
+
+// clientUUIDPrefix returns the first eight characters of the UUID, its first group: the only form in
+// which a client UUID is published.
+func clientUUIDPrefix(uuid string) *string {
+	p := uuid[:8]
+	return &p
 }
 
 // refreshBot recomputes the derived fields of the bot row of ip from its stored sessions and events.
@@ -882,6 +909,8 @@ func cloneBot(b store.BotRow) store.BotRow {
 	b.Country = copyPtr(b.Country)
 	b.LastBrand = copyPtr(b.LastBrand)
 	b.Usernames = slices.Clone(b.Usernames)
+	b.ClientUUIDPrefix = copyPtr(b.ClientUUIDPrefix)
+	b.ClientUUIDKind = copyPtr(b.ClientUUIDKind)
 	return b
 }
 
@@ -894,6 +923,8 @@ func cloneSession(v store.SessionView, events []store.EventView) store.SessionVi
 	v.ServerAddress = copyPtr(v.ServerAddress)
 	v.Username = copyPtr(v.Username)
 	v.Brand = copyPtr(v.Brand)
+	v.ClientUUIDPrefix = copyPtr(v.ClientUUIDPrefix)
+	v.ClientUUIDKind = copyPtr(v.ClientUUIDKind)
 	v.Events = events
 	return v
 }

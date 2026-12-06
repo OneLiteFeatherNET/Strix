@@ -47,6 +47,18 @@ const (
 	AttrASOrg         = "geo.as_org"            // provisional
 )
 
+// Provisional attribute keys of the client identity of a login. Lanius adds them in a separate change.
+const (
+	AttrClientUUID     = "lanius.client_uuid"      // the UUID the client sent in the login handshake
+	AttrClientUUIDKind = "lanius.client_uuid_kind" // offline when the UUID is the offline-mode UUID of the name, otherwise other
+)
+
+// Kinds of client UUID carried in AttrClientUUIDKind.
+const (
+	ClientUUIDKindOffline = "offline"
+	ClientUUIDKindOther   = "other"
+)
+
 // Event names carried in AttrEvent.
 const (
 	EventHandshake   = "handshake"

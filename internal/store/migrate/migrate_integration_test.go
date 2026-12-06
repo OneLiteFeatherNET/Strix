@@ -4,6 +4,7 @@ package migrate
 
 import (
 	"errors"
+	"os"
 	"reflect"
 	"strings"
 	"sync"
@@ -289,5 +290,98 @@ func TestEventsOnConflictDoNothingKeepsOneRowPerKey(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("events has %d rows, want 1", count)
+	}
+}
+
+// applyFileAndRecord runs one embedded-style migration file from the package directory and records
+// its version, as Up does, so that a later Up applies only what comes after it.
+func applyFileAndRecord(t *testing.T, pool *pgxpool.Pool, version int, file string) {
+	t.Helper()
+	sql, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatalf("read %s: %v", file, err)
+	}
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, string(sql)); err != nil {
+		t.Fatalf("run %s: %v", file, err)
+	}
+	if _, err := pool.Exec(ctx, createTableSQL); err != nil {
+		t.Fatalf("create schema_migrations: %v", err)
+	}
+	if _, err := pool.Exec(ctx, "INSERT INTO schema_migrations (version) VALUES ($1)", version); err != nil {
+		t.Fatalf("record version %d: %v", version, err)
+	}
+}
+
+func TestUpAddsClientIdentityColumnsAndKeepsRowsWrittenBefore(t *testing.T) {
+	pool := newPool(t, startPostgres(t))
+	ctx := t.Context()
+	applyFileAndRecord(t, pool, 1, "migrations/0001_init.sql")
+	applyFileAndRecord(t, pool, 2, "migrations/0002_bot_groups.sql")
+	seedSession(t, pool)
+
+	if err := Up(ctx, pool); err != nil {
+		t.Fatalf("Up returned error: %v", err)
+	}
+
+	var (
+		stage      int16
+		uuid, kind *string
+	)
+	err := pool.QueryRow(ctx, `SELECT stage, client_uuid::text, client_uuid_kind FROM sessions
+WHERE session_id = '9f1c2e4a-6b7d-4c1e-8a2b-3d4e5f607182'`).Scan(&stage, &uuid, &kind)
+	if err != nil {
+		t.Fatalf("read session written before the migration: %v", err)
+	}
+	if stage != 1 {
+		t.Errorf("stage = %d, want 1 kept", stage)
+	}
+	if uuid != nil || kind != nil {
+		t.Errorf("client UUID, kind = %v, %v; want NULL for a session written before the migration", uuid, kind)
+	}
+}
+
+func TestSessionsRejectClientUUIDKindOtherThanOfflineOrOther(t *testing.T) {
+	pool := newPool(t, startPostgres(t))
+	ctx := t.Context()
+	if err := Up(ctx, pool); err != nil {
+		t.Fatalf("Up returned error: %v", err)
+	}
+	seedSession(t, pool)
+
+	_, err := pool.Exec(ctx, `UPDATE sessions SET client_uuid = '1a2b3c4d-1111-4222-8333-444455556666', client_uuid_kind = 'mojang'`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+		t.Fatalf("kind mojang returned %v, want check violation 23514", err)
+	}
+}
+
+func TestSessionsRejectClientUUIDKindWithoutClientUUID(t *testing.T) {
+	pool := newPool(t, startPostgres(t))
+	ctx := t.Context()
+	if err := Up(ctx, pool); err != nil {
+		t.Fatalf("Up returned error: %v", err)
+	}
+	seedSession(t, pool)
+
+	_, err := pool.Exec(ctx, `UPDATE sessions SET client_uuid_kind = 'offline'`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+		t.Fatalf("kind without UUID returned %v, want check violation 23514", err)
+	}
+}
+
+func TestSessionsStoreClientUUIDAsUUIDType(t *testing.T) {
+	pool := newPool(t, startPostgres(t))
+	ctx := t.Context()
+	if err := Up(ctx, pool); err != nil {
+		t.Fatalf("Up returned error: %v", err)
+	}
+	seedSession(t, pool)
+
+	_, err := pool.Exec(ctx, `UPDATE sessions SET client_uuid = 'not-a-uuid'`)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "22P02" {
+		t.Fatalf("text value for client_uuid returned %v, want invalid text representation 22P02", err)
 	}
 }

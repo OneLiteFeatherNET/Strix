@@ -87,6 +87,7 @@ type CycleResult struct {
 	Lines       int            // lines read from Loki, including lines that were skipped or read again
 	Inserted    int            // events newly stored
 	Skipped     map[string]int // skipped lines by reason, see the Reason constants
+	Dropped     map[string]int // identity values dropped from stored lines by reason, see the Reason constants
 	MorePending bool           // the request cap was reached while full pages came back
 	CursorAge   time.Duration  // age of the stored position at the end of the cycle; 0 without one
 }
@@ -112,6 +113,7 @@ func New(opts Options, st store.Store, lk LokiQuerier, leader Leader) *Ingester 
 // batch; the counts of the pages written before the error are still returned.
 func (i *Ingester) Cycle(ctx context.Context) (res CycleResult, err error) {
 	res.Skipped = map[string]int{}
+	res.Dropped = map[string]int{}
 
 	held, err := i.leader.Acquire(ctx)
 	if err != nil {
@@ -196,12 +198,16 @@ func (i *Ingester) Cycle(ctx context.Context) (res CycleResult, err error) {
 // with an address, so no session is written without one.
 func (i *Ingester) storePage(ctx context.Context, entries []loki.Entry, persisted, newest, now time.Time, res *CycleResult) (time.Time, error) {
 	skipped := map[string]int{}
+	dropped := map[string]int{}
 	lines := make([]parsedLine, 0, len(entries))
 	for _, e := range entries {
 		p, reason := parseLine(e)
 		if reason != "" {
 			skipped[reason]++
 			continue
+		}
+		for _, d := range p.dropped {
+			dropped[d]++
 		}
 		lines = append(lines, p)
 	}
@@ -235,10 +241,14 @@ func (i *Ingester) storePage(ctx context.Context, entries []loki.Entry, persiste
 	for reason, n := range skipped {
 		res.Skipped[reason] += n
 	}
+	for reason, n := range dropped {
+		res.Dropped[reason] += n
+	}
 	i.log.Info("ingestion page stored",
 		"lines", len(entries),
 		"inserted", wr.Inserted,
 		"skipped", skipped,
+		"dropped", dropped,
 		"cursor_age", now.Sub(position))
 	return position, nil
 }
@@ -405,6 +415,11 @@ func (b *batchBuilder) add(p parsedLine, addrs map[string]netip.Addr) bool {
 	}
 	if p.session.brand != nil {
 		s.Brand = p.session.brand
+	}
+	if p.session.clientUUID != nil {
+		// The kind belongs to the UUID of its line, so both are replaced together.
+		s.ClientUUID = p.session.clientUUID
+		s.ClientUUIDKind = p.session.clientUUIDKind
 	}
 	if p.session.endedAt != nil {
 		s.EndedAt = p.session.endedAt
