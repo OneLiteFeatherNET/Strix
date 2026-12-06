@@ -17,12 +17,13 @@ import (
 // Reasons a line is skipped. They are the keys of CycleResult.Skipped. The line content is never
 // logged with them.
 const (
-	ReasonUnknownEvent   = "unknown_event"
-	ReasonInvalidAddress = "invalid_address"
-	ReasonInvalidSession = "invalid_session"
-	ReasonMalformedLine  = "malformed_line"
-	ReasonSuppressed     = "suppressed"
-	ReasonOrphanSession  = "orphan_session"
+	ReasonUnknownEvent     = "unknown_event"
+	ReasonInvalidAddress   = "invalid_address"
+	ReasonInvalidSession   = "invalid_session"
+	ReasonMalformedLine    = "malformed_line"
+	ReasonSuppressed       = "suppressed"
+	ReasonOrphanSession    = "orphan_session"
+	ReasonNonPublicAddress = "non_public_address"
 )
 
 // intentLogin is the handshake intent of a login handshake (design decision 2 counts it as
@@ -74,6 +75,9 @@ func parseLine(e loki.Entry) (parsedLine, string) {
 	addr, ok := addressValue(attrs)
 	if !ok {
 		return parsedLine{}, ReasonInvalidAddress
+	}
+	if addr.IsValid() && !publicAddress(addr) {
+		return parsedLine{}, ReasonNonPublicAddress
 	}
 	sid, ok := stringValue(attrs, AttrSessionID)
 	if !ok || !isCanonicalUUID(sid) {
@@ -246,6 +250,22 @@ func addressValue(attrs map[string]any) (netip.Addr, bool) {
 		return netip.Addr{}, false
 	}
 	return addr.Unmap(), true
+}
+
+// cgnat is the shared address space of carrier-grade NAT, RFC 6598.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// publicAddress reports whether the address is a public unicast address. The honeypot is reached
+// from the internet through NAT that keeps the source address, so a loopback, private, link-local,
+// CGNAT, unspecified or multicast source is internal traffic. Documentation ranges are not listed
+// here and count as public.
+func publicAddress(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+		addr.IsUnspecified() || addr.IsMulticast() || cgnat.Contains(addr) {
+		return false
+	}
+	return addr.IsGlobalUnicast()
 }
 
 // countryValue returns the two-letter country code in upper case, or nil.
