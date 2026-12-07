@@ -35,6 +35,9 @@ type Memory struct {
 	suppressed map[netip.Addr]string // address to reason; the reason is kept and never returned
 	offenses   []store.Offense       // rate-limit offenses, insertion order
 	offenseSeq int64
+	// coordsBuilt is the build time of the stored coordinates of each bot. It lives beside the bot
+	// row, as coords_built_at does in the table, and goes with the row (see removeBot).
+	coordsBuilt map[netip.Addr]time.Time
 }
 
 // sessionRow is a stored session. Its view never carries events.
@@ -60,10 +63,11 @@ var (
 // NewMemory returns an empty store.
 func NewMemory() *Memory {
 	return &Memory{
-		sessions:   make(map[string]*sessionRow),
-		dedup:      make(map[string]struct{}),
-		bots:       make(map[netip.Addr]store.BotRow),
-		suppressed: make(map[netip.Addr]string),
+		sessions:    make(map[string]*sessionRow),
+		dedup:       make(map[string]struct{}),
+		bots:        make(map[netip.Addr]store.BotRow),
+		suppressed:  make(map[netip.Addr]string),
+		coordsBuilt: make(map[netip.Addr]time.Time),
 	}
 }
 
@@ -537,6 +541,7 @@ func (m *Memory) Activity(_ context.Context, limit int) ([]store.ActivityRow, er
 			Country: copyPtr(bot.Country),
 			ASN:     copyPtr(bot.ASN),
 			ASOrg:   copyPtr(bot.ASOrg),
+			Coords:  copyCoords(bot.Coords),
 			Session: cloneSession(row.view, []store.EventView{}),
 		})
 	}
@@ -624,7 +629,7 @@ func (m *Memory) Suppress(_ context.Context, ip netip.Addr, reason string) (stor
 		}
 	}
 	if _, ok := m.bots[ip]; ok {
-		delete(m.bots, ip)
+		m.removeBot(ip)
 		res.Bots = 1
 	}
 	return res, nil
@@ -681,7 +686,7 @@ func clientUUIDPrefix(uuid string) *string {
 func (m *Memory) refreshBot(ip netip.Addr) bool {
 	sessions := m.sessionsOf(ip)
 	if len(sessions) == 0 {
-		delete(m.bots, ip)
+		m.removeBot(ip)
 		return false
 	}
 	bot := m.bots[ip]
@@ -706,13 +711,154 @@ func (m *Memory) refreshBot(ip netip.Addr) bool {
 	return true
 }
 
-// applyGeo replaces the geo fields of the bot row that are set in g and keeps the others.
+// applyGeo replaces the geo fields of the bot row that are set in g and keeps the others. The
+// coordinates follow the rule of the store: they are set when none is stored, and replaced only by
+// a later database build.
 func (m *Memory) applyGeo(ip netip.Addr, g store.Geo) {
 	bot := m.bots[ip]
 	setIfSet(&bot.ASN, g.ASN)
 	setIfSet(&bot.ASOrg, g.ASOrg)
 	setIfSet(&bot.Country, g.Country)
+	if g.CoordsBuiltAt != nil {
+		m.applyCoords(&bot, ip, store.CoordsUpdate{IP: ip, Coords: g.Coords, BuiltAt: *g.CoordsBuiltAt})
+	}
 	m.bots[ip] = bot
+}
+
+// applyCoords stores the coordinates of u in bot when the stored build is unset or older than u.BuiltAt.
+// It reports whether it stored them.
+func (m *Memory) applyCoords(bot *store.BotRow, ip netip.Addr, u store.CoordsUpdate) bool {
+	built, has := m.coordsBuilt[ip]
+	if has && !built.Before(u.BuiltAt) {
+		return false
+	}
+	bot.Coords = nil
+	if u.Coords != nil {
+		c := *u.Coords
+		bot.Coords = &c
+	}
+	m.coordsBuilt[ip] = u.BuiltAt.UTC()
+	return true
+}
+
+// removeBot deletes the bot row of ip together with its coordinate build time.
+func (m *Memory) removeBot(ip netip.Addr) {
+	delete(m.bots, ip)
+	delete(m.coordsBuilt, ip)
+}
+
+// BackfillCandidates returns up to limit public bots whose coordinates are unset or built before
+// built, in address order.
+func (m *Memory) BackfillCandidates(_ context.Context, built time.Time, limit int) ([]netip.Addr, error) {
+	if limit < 0 {
+		return nil, fmt.Errorf("storetest: negative limit %d", limit)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	var out []netip.Addr
+	for ip := range m.bots {
+		if m.isSuppressed(ip) {
+			continue
+		}
+		if stored, has := m.coordsBuilt[ip]; has && !stored.Before(built) {
+			continue
+		}
+		out = append(out, ip)
+	}
+	slices.SortFunc(out, func(a, b netip.Addr) int { return a.Compare(b) })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// SetCoordinates applies the updates under the rule of applyCoords and returns the number of bots
+// changed. It publishes nothing.
+func (m *Memory) SetCoordinates(_ context.Context, updates []store.CoordsUpdate) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	changed := 0
+	for _, u := range updates {
+		bot, ok := m.bots[u.IP]
+		if !ok || m.isSuppressed(u.IP) {
+			continue
+		}
+		if m.applyCoords(&bot, u.IP, u) {
+			m.bots[u.IP] = bot
+			changed++
+		}
+	}
+	return changed, nil
+}
+
+// MapPoints returns up to limit points of the public bots with coordinates and a session that started
+// at or after cutoff. A bot counts at its current coordinates only.
+func (m *Memory) MapPoints(_ context.Context, cutoff time.Time, limit int) ([]store.MapPoint, error) {
+	if limit < 0 {
+		return nil, fmt.Errorf("storetest: negative limit %d", limit)
+	}
+	cutoff = microsecond(cutoff)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	type key struct{ lat, lon float64 }
+	groups := make(map[key]*store.MapPoint)
+	for ip, bot := range m.bots {
+		if bot.Coords == nil || m.isSuppressed(ip) {
+			continue
+		}
+		sessions, last := 0, time.Time{}
+		for _, s := range m.sessionsOf(ip) {
+			if s.view.StartedAt.Before(cutoff) {
+				continue
+			}
+			sessions++
+			last = maxTime(last, s.view.StartedAt)
+		}
+		if sessions == 0 {
+			continue
+		}
+		k := key{bot.Coords.Lat, bot.Coords.Lon}
+		p, ok := groups[k]
+		if !ok {
+			p = &store.MapPoint{Lat: k.lat, Lon: k.lon}
+			groups[k] = p
+		}
+		p.Bots++
+		p.Sessions += sessions
+		p.LastSeen = maxTime(p.LastSeen, last)
+	}
+
+	out := make([]store.MapPoint, 0, len(groups))
+	for _, p := range groups {
+		out = append(out, *p)
+	}
+	slices.SortFunc(out, func(a, b store.MapPoint) int {
+		return cmp.Or(cmp.Compare(b.Bots, a.Bots), cmp.Compare(a.Lat, b.Lat), cmp.Compare(a.Lon, b.Lon))
+	})
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// maxTime returns the later of a and b.
+func maxTime(a, b time.Time) time.Time {
+	if b.After(a) {
+		return b
+	}
+	return a
+}
+
+// copyCoords returns a copy of c, or nil.
+func copyCoords(c *store.Coordinates) *store.Coordinates {
+	if c == nil {
+		return nil
+	}
+	v := *c
+	return &v
 }
 
 // sessionsOf returns the stored sessions of ip, newest first.
@@ -811,7 +957,7 @@ func (m *Memory) deleteBotsBefore(cutoff time.Time, limit int) int {
 			break
 		}
 		if bot.LastSeen.Before(cutoff) {
-			delete(m.bots, ip)
+			m.removeBot(ip)
 			removed++
 		}
 	}
@@ -937,6 +1083,7 @@ func cloneBot(b store.BotRow) store.BotRow {
 	b.ClientUUIDKind = copyPtr(b.ClientUUIDKind)
 	b.BytesIn = copyPtr(b.BytesIn)
 	b.BytesOut = copyPtr(b.BytesOut)
+	b.Coords = copyCoords(b.Coords)
 	if b.ActiveBan != nil {
 		ban := *b.ActiveBan
 		b.ActiveBan = &ban

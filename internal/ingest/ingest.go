@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/OneLiteFeatherNET/Strix/internal/clock"
+	"github.com/OneLiteFeatherNET/Strix/internal/geo"
 	"github.com/OneLiteFeatherNET/Strix/internal/loki"
 	"github.com/OneLiteFeatherNET/Strix/internal/store"
 )
@@ -41,6 +42,7 @@ type Options struct {
 	MaxBackoff  time.Duration // cap of the retry wait after a failed cycle, default 5m
 	Clock       clock.Clock   // default clock.System{}
 	Logger      *slog.Logger  // default slog.Default()
+	Geo         geo.Locator   // approximate locations of the bot addresses; nil disables the lookup
 }
 
 func (o Options) withDefaults() Options {
@@ -99,13 +101,14 @@ type Ingester struct {
 	lk     LokiQuerier
 	leader Leader
 	log    *slog.Logger
-	behind bool // the behind alert is active; it is logged once per episode
+	geo    geo.Locator // nil when the lookup is disabled
+	behind bool        // the behind alert is active; it is logged once per episode
 }
 
 // New returns an ingester. Zero options take their defaults.
 func New(opts Options, st store.Store, lk LokiQuerier, leader Leader) *Ingester {
 	opts = opts.withDefaults()
-	return &Ingester{opts: opts, st: st, lk: lk, leader: leader, log: opts.Logger}
+	return &Ingester{opts: opts, st: st, lk: lk, leader: leader, log: opts.Logger, geo: opts.Geo}
 }
 
 // Cycle runs one ingestion cycle. Without the leader lock it returns at once and reads nothing.
@@ -221,6 +224,9 @@ func (i *Ingester) storePage(ctx context.Context, entries []loki.Entry, persiste
 		if !b.add(p, addrs) {
 			skipped[ReasonOrphanSession]++
 		}
+	}
+	if i.geo != nil {
+		b.locate(i.geo)
 	}
 
 	position := newest.Add(-i.opts.Overlap)
@@ -447,6 +453,26 @@ func (b *batchBuilder) add(p parsedLine, addrs map[string]netip.Addr) bool {
 		b.geo[ev.IP] = g
 	}
 	return true
+}
+
+// locate looks up the approximate location of each address of the page, once per address. An address
+// without an entry gets the build time of the database and no coordinates.
+func (b *batchBuilder) locate(loc geo.Locator) {
+	built := loc.BuildTime().UTC()
+	seen := make(map[netip.Addr]bool, len(b.events))
+	for _, ev := range b.events {
+		if seen[ev.IP] {
+			continue
+		}
+		seen[ev.IP] = true
+		g := b.geo[ev.IP]
+		g.CoordsBuiltAt = &built
+		g.Coords = nil
+		if lat, lon, ok := loc.Lookup(ev.IP); ok {
+			g.Coords = &store.Coordinates{Lat: lat, Lon: lon}
+		}
+		b.geo[ev.IP] = g
+	}
 }
 
 // build returns the batch of the page with the given position.

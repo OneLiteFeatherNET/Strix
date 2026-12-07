@@ -127,7 +127,7 @@ func TestBotListKeysMatchContract(t *testing.T) {
 
 	requireKeys(t, "bot list", top, "generatedAt", "items", "nextCursor")
 	requireKeys(t, "bot item", objectAt(t, top, "items"), "ip", "asn", "asOrg", "country", "firstSeen",
-		"lastSeen", "sessions", "maxStage", "lastBrand", "usernames", "rateLimited", "rateLimitedSince", "rateLimitedUntil", "rateLimitOffenses", "bytesIn", "bytesOut")
+		"lastSeen", "sessions", "maxStage", "lastBrand", "usernames", "rateLimited", "rateLimitedSince", "rateLimitedUntil", "rateLimitOffenses", "bytesIn", "bytesOut", "lat", "lon")
 }
 
 func TestBotDetailKeysMatchContract(t *testing.T) {
@@ -137,7 +137,7 @@ func TestBotDetailKeysMatchContract(t *testing.T) {
 	top := decodeAny(t, okBody(t, get(t, h.h, "/v1/bots/203.0.113.7")))
 
 	requireKeys(t, "bot detail", top, "generatedAt", "ip", "asn", "asOrg", "country", "firstSeen",
-		"lastSeen", "sessions", "maxStage", "lastBrand", "usernames", "rateLimited", "rateLimitedSince", "rateLimitedUntil", "rateLimitOffenses", "bytesIn", "bytesOut", "recentSessions")
+		"lastSeen", "sessions", "maxStage", "lastBrand", "usernames", "rateLimited", "rateLimitedSince", "rateLimitedUntil", "rateLimitOffenses", "bytesIn", "bytesOut", "lat", "lon", "recentSessions")
 	session := objectAt(t, top, "recentSessions")
 	requireKeys(t, "session item", session, "sessionId", "startedAt", "endedAt", "durationMs",
 		"protocolVersion", "intent", "serverAddress", "username", "brand", "clientUuid", "clientUuidKind",
@@ -155,7 +155,7 @@ func TestActivityItemKeysMatchContract(t *testing.T) {
 	requireKeys(t, "activity", top, "generatedAt", "items")
 	requireKeys(t, "activity item", objectAt(t, top, "items"), "sessionId", "startedAt", "endedAt",
 		"durationMs", "protocolVersion", "intent", "serverAddress", "username", "brand", "clientUuid",
-		"clientUuidKind", "stage", "bytesIn", "bytesOut", "ip", "country", "asn", "asOrg")
+		"clientUuidKind", "stage", "bytesIn", "bytesOut", "ip", "country", "asn", "asOrg", "lat", "lon")
 }
 
 func TestAbsentSessionValuesAreNullNotOmitted(t *testing.T) {

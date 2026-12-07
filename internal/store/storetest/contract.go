@@ -75,6 +75,7 @@ func RunContract(t *testing.T, newStore func(t *testing.T) store.Store) {
 		{"Retain in chunks of one row gives the same result", checkRetainInChunksOfOneRow},
 	}
 	cases = append(cases, groupCases...)
+	cases = append(cases, coordsCases...)
 	for _, c := range offenseCases {
 		cases = append(cases, struct {
 			name string

@@ -46,7 +46,7 @@ type scanner interface {
 const notSuppressed = "NOT EXISTS (SELECT 1 FROM suppressed_ips x WHERE x.ip = b.ip)"
 
 // botColumns lists the bot columns in the order scanBot reads them.
-const botColumns = "b.ip, b.asn, b.as_org, b.country, b.first_seen, b.last_seen, b.sessions, b.max_stage, b.last_brand, b.usernames, b.bytes_in, b.bytes_out"
+const botColumns = "b.ip, b.asn, b.as_org, b.country, b.first_seen, b.last_seen, b.sessions, b.max_stage, b.last_brand, b.usernames, b.bytes_in, b.bytes_out, b.lat::float8, b.lon::float8"
 
 // escapeLike escapes the LIKE metacharacters of user text, so that they match literally.
 func escapeLike(s string) string {
@@ -166,9 +166,10 @@ func scanBot(r scanner, identity ...any) (store.BotRow, error) {
 		row      store.BotRow
 		ip       netip.Addr
 		maxStage int16
+		lat, lon *float64
 	)
 	dest := []any{&ip, &row.ASN, &row.ASOrg, &row.Country, &row.FirstSeen, &row.LastSeen,
-		&row.Sessions, &maxStage, &row.LastBrand, &row.Usernames, &row.BytesIn, &row.BytesOut}
+		&row.Sessions, &maxStage, &row.LastBrand, &row.Usernames, &row.BytesIn, &row.BytesOut, &lat, &lon}
 	err := r.Scan(append(dest, identity...)...)
 	if err != nil {
 		return store.BotRow{}, err
@@ -177,6 +178,7 @@ func scanBot(r scanner, identity ...any) (store.BotRow, error) {
 	row.MaxStage = store.Stage(maxStage)
 	row.FirstSeen = row.FirstSeen.UTC()
 	row.LastSeen = row.LastSeen.UTC()
+	row.Coords = coordsOf(lat, lon)
 	return row, nil
 }
 

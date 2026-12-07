@@ -72,6 +72,11 @@ type Config struct {
 	// LinkCapacityBitsPerSecond is the capacity of the honeypot link, reported by the statistics.
 	// Default 1000000000.
 	LinkCapacityBitsPerSecond int64
+	// GeoIPCityPath is the MaxMind-format City database of the locations of bots. Default
+	// /geo/dbip-city-lite.mmdb. Empty disables the lookup: bots then keep null coordinates.
+	GeoIPCityPath string
+	// GeoBackfillBatch is the most bots one backfill cycle looks up. Default 500, from 1 to 5000.
+	GeoBackfillBatch int
 }
 
 // Error reports an invalid setting. Variable names the environment variable, and Reason is a
@@ -180,6 +185,13 @@ func Load(lookup func(key string) (value string, present bool)) (Config, error) 
 	}
 	cfg.RateLimit = rl
 	cfg.LinkCapacityBitsPerSecond = capacity
+
+	geoPath, geoBatch, err := loadGeo(lookup)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.GeoIPCityPath = geoPath
+	cfg.GeoBackfillBatch = geoBatch
 
 	return cfg, nil
 }

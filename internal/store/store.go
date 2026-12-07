@@ -113,6 +113,38 @@ type Geo struct {
 	ASN     *int32
 	ASOrg   *string
 	Country *string // two-letter ISO code, upper case
+
+	// Coords is the approximate location of the address, nil when the database has no entry for it.
+	// CoordsBuiltAt is the build time of the database that produced it. It is nil when the lookup
+	// did not run, which leaves the stored coordinates unchanged.
+	Coords        *Coordinates
+	CoordsBuiltAt *time.Time
+}
+
+// Coordinates is an approximate location in WGS84 degrees, rounded to one decimal place. Latitude is
+// within [-90, 90] and longitude within [-180, 180].
+type Coordinates struct {
+	Lat float64
+	Lon float64
+}
+
+// CoordsUpdate sets the coordinates of one bot. A nil Coords stores null coordinates together with
+// the build time. The update applies only while the stored coordinates are older than BuiltAt or
+// missing.
+type CoordsUpdate struct {
+	IP      netip.Addr
+	Coords  *Coordinates
+	BuiltAt time.Time
+}
+
+// MapPoint is one point of the map: every public bot at one rounded coordinate pair with a session
+// since the cutoff.
+type MapPoint struct {
+	Lat      float64
+	Lon      float64
+	Bots     int       // bots at this coordinate
+	Sessions int       // their sessions since the cutoff
+	LastSeen time.Time // the latest session start among them
 }
 
 // Batch is written in one transaction together with the new ingestion position.
@@ -157,6 +189,9 @@ type BotRow struct {
 	// a value. They are maintained by the write path, never recomputed by a read.
 	BytesIn  *int64
 	BytesOut *int64
+
+	// Coords is the approximate location of the bot, nil when it has none.
+	Coords *Coordinates
 }
 
 // Keyset is the position after which the next bot page starts. Only the field of the active
@@ -273,7 +308,8 @@ type ActivityRow struct {
 	Country *string
 	ASN     *int32
 	ASOrg   *string
-	Session SessionView // Events is empty
+	Coords  *Coordinates // nil when the bot has none
+	Session SessionView  // Events is empty
 }
 
 // RetentionResult counts the rows deleted by one retention run.
@@ -438,4 +474,17 @@ type Store interface {
 	// TrafficSince sums the bytes of the public sessions that started at or after since and have a
 	// value. Each sum is nil when no such session has a value.
 	TrafficSince(ctx context.Context, since time.Time) (Traffic, error)
+
+	// BackfillCandidates returns up to limit public bot addresses whose coordinates are unset or were
+	// built before built, in address order.
+	BackfillCandidates(ctx context.Context, built time.Time, limit int) ([]netip.Addr, error)
+
+	// SetCoordinates applies the updates in one transaction and returns the number of bots changed.
+	// Each update applies only where the stored coordinates are unset or older than its BuiltAt.
+	// It publishes nothing to the activity stream.
+	SetCoordinates(ctx context.Context, updates []CoordsUpdate) (int, error)
+
+	// MapPoints returns up to limit points of the public bots that have coordinates and a session
+	// starting at or after cutoff, sorted by Bots descending, then Lat and Lon ascending.
+	MapPoints(ctx context.Context, cutoff time.Time, limit int) ([]MapPoint, error)
 }

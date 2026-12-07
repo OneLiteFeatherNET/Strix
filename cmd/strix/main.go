@@ -85,6 +85,13 @@ func runServe(ctx context.Context, logger *slog.Logger, lookup func(string) (str
 // serve builds the production collaborators from cfg and runs the service. The pool connects on
 // first use, so the migrations retry while the database is unreachable.
 func serve(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
+	// The location database is opened before anything listens, so a missing file stops the start.
+	loc, err := openLocator(cfg.GeoIPCityPath, openCityDB)
+	if err != nil {
+		return err
+	}
+	defer closeLocator(loc)
+
 	pool, err := pgxpool.New(ctx, cfg.DatabaseURL)
 	if err != nil {
 		return errOpenPool
@@ -125,20 +132,22 @@ func serve(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 			RateLimitEnabled: cfg.RateLimit.Enabled,
 			LinkCapacityBPS:  cfg.LinkCapacityBitsPerSecond,
 		},
-		RateLimit:      rl,
-		Migrate:        func(ctx context.Context) error { return migrate.Up(ctx, pool) },
-		Leader:         postgres.NewLeader(cfg.DatabaseURL),
-		Loki:           loki.NewClient(cfg.LokiURL, nil),
-		ClosePool:      pool.Close,
-		Job:            cfg.Job,
-		IngestInterval: cfg.IngestInterval,
-		AllowedOrigins: cfg.AllowedOrigins,
-		Notify:         postgres.NewNotifySource(cfg.DatabaseURL),
-		StreamMax:      cfg.StreamMax,
-		StreamMaxPerIP: cfg.StreamMaxPerIP,
-		TrustedProxies: cfg.TrustedProxies,
-		Clock:          clk,
-		Logger:         logger,
+		RateLimit:        rl,
+		Migrate:          func(ctx context.Context) error { return migrate.Up(ctx, pool) },
+		Leader:           postgres.NewLeader(cfg.DatabaseURL),
+		Loki:             loki.NewClient(cfg.LokiURL, nil),
+		ClosePool:        pool.Close,
+		Job:              cfg.Job,
+		IngestInterval:   cfg.IngestInterval,
+		AllowedOrigins:   cfg.AllowedOrigins,
+		Notify:           postgres.NewNotifySource(cfg.DatabaseURL),
+		Geo:              loc,
+		GeoBackfillBatch: cfg.GeoBackfillBatch,
+		StreamMax:        cfg.StreamMax,
+		StreamMaxPerIP:   cfg.StreamMaxPerIP,
+		TrustedProxies:   cfg.TrustedProxies,
+		Clock:            clk,
+		Logger:           logger,
 	})
 }
 
@@ -170,6 +179,9 @@ func openStore(ctx context.Context, databaseURL string) (app.Suppressor, func(),
 func startupWarnings(logger *slog.Logger, cfg config.Config) {
 	if cfg.RateLimit.Enabled && cfg.RateLimit.InsecureSkipVerify {
 		logger.Warn("firewall certificate verification is disabled by configuration")
+	}
+	if cfg.GeoIPCityPath == "" {
+		logGeoDisabled(logger)
 	}
 }
 
