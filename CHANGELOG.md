@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.4.0...v1.5.0) (2026-12-07)
+
+
+### Features
+
+* **api:** add approximate bot coordinates and the map endpoint ([#26](https://github.com/OneLiteFeatherNET/Strix/issues/26)) ([625624b](https://github.com/OneLiteFeatherNET/Strix/commit/625624b7c071a9577c5ff807616d54e01f210b9d))
+
+
+### Documentation
+
+* **openspec:** propose add-bot-coordinates ([#24](https://github.com/OneLiteFeatherNET/Strix/issues/24)) ([22f4dd2](https://github.com/OneLiteFeatherNET/Strix/commit/22f4dd23f3d777d6a2ee7d5ed3aa6e51bf51a8b0))
+
 ## [1.4.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.3.0...v1.4.0) (2026-12-06)
 
 
