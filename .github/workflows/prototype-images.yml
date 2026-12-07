@@ -32,4 +32,8 @@ jobs:
       version: ${{ needs.meta.outputs.tag }}
       context: "."
       dockerfile: "Dockerfile"
+      # The image carries the DB-IP City Lite file; 50 MiB chunks of that layer time out
+      # behind Cloudflare (http 524), so upload smaller chunks, one layer at a time.
+      blob-chunk: "16777216"
+      req-concurrent: "1"
     secrets: inherit
