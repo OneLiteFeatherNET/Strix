@@ -30,6 +30,15 @@ func contractKeyPaths() []string {
 		"peakBitsPerSecond",
 		"linkCapacityBitsPerSecond",
 		"trafficBasis",
+		"simulation",
+		"simulation.playersNow",
+		"simulation.playersPeak",
+		"simulation.points",
+		"simulation.points[].t",
+		"simulation.points[].players",
+		"simulation.interactions",
+		"simulation.interactions[].key",
+		"simulation.interactions[].count",
 		"series",
 		"series.step",
 		"series.points",
@@ -154,5 +163,65 @@ func TestUniqueSourcesSerialisesAsNullWhenUnknown(t *testing.T) {
 	totals := rawObject(t, rawObject(t, b)["totals"])
 	if got := string(totals["uniqueSources"]); got != "null" {
 		t.Errorf("totals.uniqueSources serialised as %s, want null", got)
+	}
+}
+
+func TestSimulationSerialisesAsNullWhenAbsent(t *testing.T) {
+	b, err := json.Marshal(Document{})
+	if err != nil {
+		t.Fatalf("json.Marshal(document) error = %v", err)
+	}
+	if got := string(rawObject(t, b)["simulation"]); got != "null" {
+		t.Errorf("simulation serialised as %s, want null", got)
+	}
+}
+
+func TestSimulationHasExactlyTheContractKeys(t *testing.T) {
+	b, err := json.Marshal(Simulation{PlayersPeak: 1, Points: []SimPoint{}, Interactions: []Entry{}})
+	if err != nil {
+		t.Fatalf("json.Marshal(simulation) error = %v", err)
+	}
+	got := make([]string, 0, 4)
+	for k := range rawObject(t, b) {
+		got = append(got, k)
+	}
+	slices.Sort(got)
+	if want := []string{"interactions", "playersNow", "playersPeak", "points"}; !slices.Equal(got, want) {
+		t.Errorf("simulation keys = %q, want %q", got, want)
+	}
+}
+
+func TestSimulationPlayersNowSerialisesAsNullWhenUnknown(t *testing.T) {
+	b, err := json.Marshal(Simulation{PlayersPeak: 1, Points: []SimPoint{}, Interactions: []Entry{}})
+	if err != nil {
+		t.Fatalf("json.Marshal(simulation) error = %v", err)
+	}
+	if got := string(rawObject(t, b)["playersNow"]); got != "null" {
+		t.Errorf("simulation.playersNow serialised as %s, want null", got)
+	}
+}
+
+func TestSimPointKeysAreTimeAndPlayers(t *testing.T) {
+	b, err := json.Marshal(SimPoint{T: "2026-12-05T12:00:00Z"})
+	if err != nil {
+		t.Fatalf("json.Marshal(point) error = %v", err)
+	}
+	members := rawObject(t, b)
+	if len(members) != 2 {
+		t.Errorf("simulation point keys = %d, want exactly t and players", len(members))
+	}
+	if got := string(members["players"]); got != "null" {
+		t.Errorf("simulation point players serialised as %s, want null", got)
+	}
+}
+
+func TestSimulationInteractionsSerialiseInGivenOrder(t *testing.T) {
+	b, err := json.Marshal([]Entry{{Key: "mention", Count: 12}, {Key: "whisper", Count: 3}})
+	if err != nil {
+		t.Fatalf("json.Marshal(interactions) error = %v", err)
+	}
+	want := `[{"key":"mention","count":12},{"key":"whisper","count":3}]`
+	if string(b) != want {
+		t.Errorf("interactions serialised as %s, want %s", b, want)
 	}
 }

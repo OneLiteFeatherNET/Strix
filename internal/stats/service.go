@@ -57,6 +57,10 @@ type TrafficSource interface {
 // topListLimit is the most entries of one top list.
 const topListLimit = 10
 
+// interactionKinds are the kinds of simulation.interactions, in the order of the response. Samples of
+// other kinds are left out.
+var interactionKinds = []string{"mention", "whisper", "reply", "plugins", "version", "op_command"}
+
 // unknownCountry is the country label value that topCountries never shows.
 const unknownCountry = "unknown"
 
@@ -107,6 +111,11 @@ func (s *Service) Build(ctx context.Context, r RangeSpec) (Document, error) {
 	}
 
 	if doc.Series, err = s.series(ctx, q, r, now); err != nil {
+		return Document{}, err
+	}
+
+	// The simulation is part of the document: a failed query fails the build, as the series does.
+	if doc.Simulation, err = s.simulation(ctx, q, r, now); err != nil {
 		return Document{}, err
 	}
 
@@ -209,6 +218,83 @@ func (s *Service) series(ctx context.Context, q Queries, r RangeSpec, now time.T
 		})
 	}
 	return Series{Step: r.StepName, Points: points}, nil
+}
+
+// simulation returns the simulated server of the range, or nil when Mimir has no sample of the gauge
+// in the range: the simulation is then switched off. A failed query fails the build; it is never
+// reported as the simulation being off.
+func (s *Service) simulation(ctx context.Context, q Queries, r RangeSpec, now time.Time) (*Simulation, error) {
+	peak, err := s.Prom.Instant(ctx, q.SimPeak, now)
+	if err != nil {
+		return nil, fmt.Errorf("stats: simulation.playersPeak: %w", err)
+	}
+	if len(peak) == 0 {
+		return nil, nil
+	}
+	sim := &Simulation{PlayersPeak: toCount(peak[0].Value)}
+
+	nowSamples, err := s.Prom.Instant(ctx, q.SimPlayersNow, now)
+	if err != nil {
+		return nil, fmt.Errorf("stats: simulation.playersNow: %w", err)
+	}
+	if len(nowSamples) > 0 && !math.IsNaN(nowSamples[0].Value) {
+		n := toCount(nowSamples[0].Value)
+		sim.PlayersNow = &n
+	}
+
+	// The curve has the buckets of series.points and is aligned the same way: the value evaluated at
+	// t+step belongs to the bucket that starts at t.
+	end := now.Truncate(r.Step)
+	start := end.Add(-r.Window)
+	values, err := s.simulationSeries(ctx, q.SimSeries, start.Add(r.Step), end.Add(r.Step), r.Step)
+	if err != nil {
+		return nil, err
+	}
+	sim.Points = make([]SimPoint, 0, int(r.Window/r.Step)+1)
+	for t := start; !t.After(end); t = t.Add(r.Step) {
+		p := SimPoint{T: t.Format(time.RFC3339)}
+		if v, ok := values[t.Add(r.Step).Unix()]; ok {
+			n := toCount(v)
+			p.Players = &n
+		}
+		sim.Points = append(sim.Points, p)
+	}
+
+	interactions, err := s.Prom.Instant(ctx, q.SimInteractions, now)
+	if err != nil {
+		return nil, fmt.Errorf("stats: simulation.interactions: %w", err)
+	}
+	counts := make(map[string]int64, len(interactions))
+	for _, sm := range interactions {
+		counts[sm.Labels["kind"]] = toCount(sm.Value)
+	}
+	sim.Interactions = make([]Entry, 0, len(interactionKinds))
+	for _, kind := range interactionKinds {
+		sim.Interactions = append(sim.Interactions, Entry{Key: kind, Count: counts[kind]})
+	}
+	return sim, nil
+}
+
+// simulationSeries evaluates the range query of the simulated curve and returns the largest value
+// per Unix second. NaN values are left out, so that a bucket without a sample is absent.
+func (s *Service) simulationSeries(ctx context.Context, query string, start, end time.Time, step time.Duration) (map[int64]float64, error) {
+	all, err := s.Prom.Range(ctx, query, start, end, step)
+	if err != nil {
+		return nil, fmt.Errorf("stats: simulation.points: %w", err)
+	}
+	values := make(map[int64]float64)
+	for _, series := range all {
+		for _, p := range series.Points {
+			if math.IsNaN(p.V) {
+				continue
+			}
+			key := p.T.Unix()
+			if old, ok := values[key]; !ok || p.V > old {
+				values[key] = p.V
+			}
+		}
+	}
+	return values, nil
 }
 
 // seriesValues evaluates one range query and returns its values by Unix second. Values of series

@@ -90,7 +90,7 @@ func TestStatisticsKeysMatchContract(t *testing.T) {
 
 	requireKeys(t, "statistics", top, "generatedAt", "range", "totals", "series",
 		"topCountries", "topClientBrands", "topCommands", "protocolVersions", "payloadKinds",
-		"rateLimitedSources", "peakBitsPerSecond", "linkCapacityBitsPerSecond", "trafficBasis")
+		"rateLimitedSources", "peakBitsPerSecond", "linkCapacityBitsPerSecond", "trafficBasis", "simulation")
 	requireKeys(t, "totals", nested(t, top, "totals"), "handshakes", "statusPings", "loginAttempts",
 		"commands", "chatMessages", "payloads", "uniqueSources", "bytesIn", "bytesOut")
 	series := nested(t, top, "series")

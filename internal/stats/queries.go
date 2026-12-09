@@ -30,6 +30,14 @@ type Queries struct {
 	ProtocolVersions string
 	// PayloadKinds is the top list payloadKinds.
 	PayloadKinds string
+	// SimPeak is simulation.playersPeak, and the presence of the simulation of the range.
+	SimPeak string
+	// SimPlayersNow is simulation.playersNow.
+	SimPlayersNow string
+	// SimSeries is the range query of simulation.points[].players, evaluated per step.
+	SimSeries string
+	// SimInteractions is simulation.interactions, one value per kind.
+	SimInteractions string
 }
 
 // BuildQueries returns the PromQL expressions for the job and the range. Totals and top lists cover
@@ -53,8 +61,15 @@ func BuildQueries(job string, r RangeSpec) Queries {
 		TopCommands:       fmt.Sprintf(`topk(10, sum by (command) (increase(lanius_commands_total{job="%s"}[%s])))`, job, w),
 		ProtocolVersions:  fmt.Sprintf(`topk(10, sum by (protocol_version) (increase(lanius_handshakes_total{job="%s"}[%s])))`, job, w),
 		PayloadKinds:      fmt.Sprintf(`topk(10, sum by (kind) (increase(lanius_payloads_total{job="%s"}[%s])))`, job, w),
+		SimPeak:           fmt.Sprintf(`max(max_over_time(lanius_simulated_players{job="%s"}[%s]))`, job, w),
+		SimPlayersNow:     fmt.Sprintf(`max(last_over_time(lanius_simulated_players{job="%s"}[%s]))`, job, simNowWindow),
+		SimSeries:         fmt.Sprintf(`max(max_over_time(lanius_simulated_players{job="%s"}[%s]))`, job, s),
+		SimInteractions:   fmt.Sprintf(`sum by (kind) (increase(lanius_simulation_interactions_total{job="%s"}[%s]))`, job, w),
 	}
 }
+
+// simNowWindow is the window of simulation.playersNow: the newest sample of the last five minutes.
+const simNowWindow = "5m"
 
 // peakQuery is the PromQL instant query of the peak bit rate over the range name (openspec
 // track-rate-limit-and-traffic, design decision 10). It sums both directions of the Lanius byte counter.

@@ -27,8 +27,9 @@ func TestBuildIssuesExactlyTheDesignQueries(t *testing.T) {
 	mustBuildWith(t, f, r)
 
 	q := BuildQueries(testJob, r)
+	// Without a simulation sample the other simulation queries are not sent: the peak alone decides.
 	wantInstant := []string{q.Handshakes, q.StatusPings, q.LoginAttempts, q.Commands, q.ChatMessages, q.Payloads,
-		q.TopCountries, q.TopClientBrands, q.TopCommands, q.ProtocolVersions, q.PayloadKinds, peakQuery("7d")}
+		q.TopCountries, q.TopClientBrands, q.TopCommands, q.ProtocolVersions, q.PayloadKinds, peakQuery("7d"), q.SimPeak}
 	gotInstant := make([]string, 0, len(f.instantCalls))
 	for _, c := range f.instantCalls {
 		gotInstant = append(gotInstant, c.query)

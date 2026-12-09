@@ -31,6 +31,9 @@ type Document struct {
 	LinkCapacityBitsPerSecond int64 `json:"linkCapacityBitsPerSecond"`
 	// TrafficBasis names what the traffic figures measure: payload bytes, not wire bytes.
 	TrafficBasis string `json:"trafficBasis"`
+	// Simulation describes the simulated Paper server. It is null when Mimir has no simulation sample
+	// in the range, which is the case while the simulation is switched off.
+	Simulation *Simulation `json:"simulation"`
 }
 
 // trafficBasis is the value of Document.TrafficBasis. The figures count payload that Lanius sent and
@@ -77,6 +80,28 @@ type Point struct {
 	StatusPings int64 `json:"statusPings"`
 	// Logins counts login attempts in the step.
 	Logins int64 `json:"logins"`
+}
+
+// Simulation is the simulated server of one range. Players are the largest population of one pod: the
+// figures are the maximum over all pods, never their sum.
+type Simulation struct {
+	// PlayersNow is the newest sample of the last five minutes, or null when there is none.
+	PlayersNow *int64 `json:"playersNow"`
+	// PlayersPeak is the largest sample of the range.
+	PlayersPeak int64 `json:"playersPeak"`
+	// Points follow the steps of Series.Points, with the same timestamps.
+	Points []SimPoint `json:"points"`
+	// Interactions counts the interactions of the range per kind, in the fixed order of
+	// interactionKinds.
+	Interactions []Entry `json:"interactions"`
+}
+
+// SimPoint is one step of the simulated curve.
+type SimPoint struct {
+	// T is the start of the bucket in UTC, RFC 3339, as in Point.T.
+	T string `json:"t"`
+	// Players is the largest sample of the bucket, or null when the bucket has no sample.
+	Players *int64 `json:"players"`
 }
 
 // Entry is one row of a top list.
