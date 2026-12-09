@@ -77,5 +77,13 @@ func withEmptyLists(doc stats.Document) stats.Document {
 	if doc.Series.Points == nil {
 		doc.Series.Points = []stats.Point{}
 	}
+	if sim := doc.Simulation; sim != nil {
+		if sim.Points == nil {
+			sim.Points = []stats.SimPoint{}
+		}
+		if sim.Interactions == nil {
+			sim.Interactions = []stats.Entry{}
+		}
+	}
 	return doc
 }

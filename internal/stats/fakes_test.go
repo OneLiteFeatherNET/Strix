@@ -137,5 +137,9 @@ func populatedProm(r RangeSpec) *fakeProm {
 	f.instant[q.PayloadKinds] = []prom.Sample{labelled("kind", "jndi", 2)}
 	f.series[q.SeriesStatusPings] = []prom.Series{{Points: []prom.Point{{T: utcAt(time.December, 5, 12, 0), V: 4}}}}
 	f.series[q.SeriesLogins] = []prom.Series{{Points: []prom.Point{{T: utcAt(time.December, 5, 12, 0), V: 1}}}}
+	f.instant[q.SimPeak] = []prom.Sample{{Value: 98}}
+	f.instant[q.SimPlayersNow] = []prom.Sample{{Value: 47}}
+	f.series[q.SimSeries] = []prom.Series{{Points: []prom.Point{{T: utcAt(time.December, 5, 13, 0), V: 52}}}}
+	f.instant[q.SimInteractions] = []prom.Sample{labelled("kind", "mention", 12)}
 	return f
 }

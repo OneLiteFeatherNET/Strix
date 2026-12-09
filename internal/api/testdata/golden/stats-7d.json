@@ -64,6 +64,7 @@
   "rateLimitedSources": 0,
   "peakBitsPerSecond": null,
   "linkCapacityBitsPerSecond": 0,
-  "trafficBasis": ""
+  "trafficBasis": "",
+  "simulation": null
 }
 

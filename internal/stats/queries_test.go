@@ -1,6 +1,9 @@
 package stats
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // assertQueryForEachRange checks the query of one figure for the three contract ranges. wants maps a
 // range name to the exact query of design.md, decision 2.
@@ -125,5 +128,58 @@ func TestQueriesUseTheConfiguredJobName(t *testing.T) {
 	want := `sum(increase(lanius_handshakes_total{job="honeypot-eu"}[7d]))`
 	if got != want {
 		t.Errorf("Handshakes with job %q:\n got: %s\nwant: %s", "honeypot-eu", got, want)
+	}
+}
+
+func TestSimulationPeakQueryMatchesDesign(t *testing.T) {
+	assertQueryForEachRange(t, "simulation.playersPeak", func(q Queries) string { return q.SimPeak }, map[string]string{
+		"24h": `max(max_over_time(lanius_simulated_players{job="lanius"}[24h]))`,
+		"7d":  `max(max_over_time(lanius_simulated_players{job="lanius"}[7d]))`,
+		"30d": `max(max_over_time(lanius_simulated_players{job="lanius"}[30d]))`,
+	})
+}
+
+func TestSimulationPlayersNowQueryMatchesDesign(t *testing.T) {
+	assertQueryForEachRange(t, "simulation.playersNow", func(q Queries) string { return q.SimPlayersNow }, map[string]string{
+		"24h": `max(last_over_time(lanius_simulated_players{job="lanius"}[5m]))`,
+		"7d":  `max(last_over_time(lanius_simulated_players{job="lanius"}[5m]))`,
+		"30d": `max(last_over_time(lanius_simulated_players{job="lanius"}[5m]))`,
+	})
+}
+
+func TestSimulationSeriesQueryMatchesDesign(t *testing.T) {
+	assertQueryForEachRange(t, "simulation.points[].players", func(q Queries) string { return q.SimSeries }, map[string]string{
+		"24h": `max(max_over_time(lanius_simulated_players{job="lanius"}[1h]))`,
+		"7d":  `max(max_over_time(lanius_simulated_players{job="lanius"}[6h]))`,
+		"30d": `max(max_over_time(lanius_simulated_players{job="lanius"}[1d]))`,
+	})
+}
+
+func TestSimulationInteractionsQueryMatchesDesign(t *testing.T) {
+	assertQueryForEachRange(t, "simulation.interactions", func(q Queries) string { return q.SimInteractions }, map[string]string{
+		"24h": `sum by (kind) (increase(lanius_simulation_interactions_total{job="lanius"}[24h]))`,
+		"7d":  `sum by (kind) (increase(lanius_simulation_interactions_total{job="lanius"}[7d]))`,
+		"30d": `sum by (kind) (increase(lanius_simulation_interactions_total{job="lanius"}[30d]))`,
+	})
+}
+
+func TestSimulationPlayerQueriesNeverSumPods(t *testing.T) {
+	for _, name := range []string{"24h", "7d", "30d"} {
+		q := BuildQueries(testJob, mustRange(t, name))
+		for figure, query := range map[string]string{"playersPeak": q.SimPeak, "playersNow": q.SimPlayersNow, "points": q.SimSeries} {
+			if strings.Contains(query, "sum(") || strings.Contains(query, "sum by") {
+				t.Errorf("simulation.%s query for range %s = %s, want max over pods, not a sum", figure, name, query)
+			}
+		}
+	}
+}
+
+func TestSimulationQueriesUseTheConfiguredJobName(t *testing.T) {
+	q := BuildQueries("honeypot-eu", mustRange(t, "7d"))
+	if want := `max(max_over_time(lanius_simulated_players{job="honeypot-eu"}[7d]))`; q.SimPeak != want {
+		t.Errorf("SimPeak with job %q:\n got: %s\nwant: %s", "honeypot-eu", q.SimPeak, want)
+	}
+	if want := `sum by (kind) (increase(lanius_simulation_interactions_total{job="honeypot-eu"}[7d]))`; q.SimInteractions != want {
+		t.Errorf("SimInteractions with job %q:\n got: %s\nwant: %s", "honeypot-eu", q.SimInteractions, want)
 	}
 }
