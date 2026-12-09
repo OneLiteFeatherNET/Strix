@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.6.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.5.0...v1.6.0) (2026-12-09)
+
+
+### Features
+
+* **api:** expose the simulated server in the stats ([#30](https://github.com/OneLiteFeatherNET/Strix/issues/30)) ([e030979](https://github.com/OneLiteFeatherNET/Strix/commit/e030979d6e486979e8e555404d5f680563d2d54d))
+
+
+### Documentation
+
+* **openspec:** propose expose-simulation-stats ([#28](https://github.com/OneLiteFeatherNET/Strix/issues/28)) ([b118dd5](https://github.com/OneLiteFeatherNET/Strix/commit/b118dd587f7262ea33ac4f93bce1740bcd224ae8))
+
 ## [1.5.0](https://github.com/OneLiteFeatherNET/Strix/compare/v1.4.0...v1.5.0) (2026-12-07)
 
 
